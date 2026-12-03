@@ -107,6 +107,46 @@ function timelineRatioToSec(xRatioRaw) {
   return seg.t0 + frac * (seg.t1 - seg.t0);
 }
 
+function escTimelineAttr(str) {
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function pushPreSetupSegs(segs, acclim, autoref, opts) {
+  const aSec = Math.max(0, Number(acclim) || 0);
+  const arSec = Math.max(0, Number(autoref) || 0);
+  if (aSec > 0) {
+    segs.push({
+      cls: "tl-acclim",
+      w: aSec,
+      txt: "Acclim",
+      shortTxt: "Acc",
+      tip: `Acclimation: ${formatDuration(aSec)}`,
+      t0: 0,
+      t1: aSec
+    });
+  }
+  if (arSec > 0) {
+    const isCirc = Boolean(opts && opts.isCircadian);
+    const arW = (opts && opts.autorefW != null) ? opts.autorefW : arSec;
+    segs.push({
+      cls: "tl-autoref",
+      w: arW,
+      txt: "Autoref",
+      shortTxt: "AR",
+      tip: isCirc
+        ? `Initial Autoreference (${formatDuration(arSec)}, AUTOREF_MODE,2 dark capture)`
+        : `Autoreference (\u2264${formatDuration(arSec)} timeout; MOVEMENT mode may finish early once organisms move, empty-plate dry-runs run full timeout)`,
+      t0: aSec,
+      t1: aSec + arSec
+    });
+  }
+  return aSec + arSec;
+}
+
 function renderTimeline(cfg, s4) {
   const bar = document.getElementById("timelineBar");
   const desc = document.getElementById("timelineDesc");
@@ -117,16 +157,14 @@ function renderTimeline(cfg, s4) {
   const activeShort = (cfg.ledColorObj && cfg.ledColorObj.id !== "WHITE") ? cfg.ledColorObj.short : "Light";
   const autorefBase = Math.max(0, parseInt(cfg.autorefTimeout, 10) || 0);
   let preSetupSec = 0;
+  let circAutorefSec = 0;
 
   if (cfg.stimId === "baseline") {
     const acclim = Math.max(0, parseInt(sp.acclimSec, 10) || 0);
     const bin = Math.max(1, parseFloat(sp.timeBinSec) || 1);
     const dur = Math.max(bin, parseInt(sp.durationSec, 10) || 600);
     const recDur = Math.max(1, Math.round(dur / bin)) * bin;
-    preSetupSec = acclim + autorefBase;
-    if (preSetupSec > 0) {
-      segs.push({ cls: "tl-acclim", w: acclim > 0 ? acclim : autorefBase, txt: acclim > 0 ? "Acclim" : "Autoref", t0: 0, t1: preSetupSec });
-    }
+    preSetupSec = pushPreSetupSegs(segs, acclim, autorefBase);
     segs.push({
       cls: sp.baseLight === "DARK" ? "tl-dark" : activeCls,
       w: Math.max(10, recDur),
@@ -144,12 +182,8 @@ function renderTimeline(cfg, s4) {
     const n = Math.min(6, cycles);
     const startL = sp.ldStart !== "DARK";
     const lTag = cfg.ledColor === "WHITE" ? "L" : cfg.ledColor.slice(0, 2);
-    preSetupSec = acclim + autorefBase;
-    let cursor = 0;
-    if (preSetupSec > 0) {
-      segs.push({ cls: "tl-acclim", w: acclim > 0 ? acclim : autorefBase, txt: acclim > 0 ? "Acclim" : "Autoref", t0: 0, t1: preSetupSec });
-      cursor = preSetupSec;
-    }
+    preSetupSec = pushPreSetupSegs(segs, acclim, autorefBase);
+    let cursor = preSetupSec;
     for (let i = 0; i < n; i++) {
       segs.push({ cls: startL ? activeCls : "tl-dark", w: phaseDur, txt: startL ? lTag : "D", t0: cursor, t1: cursor + phaseDur });
       cursor += phaseDur;
@@ -180,12 +214,8 @@ function renderTimeline(cfg, s4) {
     const pulseBinDur = pulseBins * bin;
     const activeStimDur = (subBinPulse || hasRemPulse) ? pulseDur : pulseBinDur;
     const trialDur = pulseBinDur + itiDur;
-    preSetupSec = acclim + autorefBase;
-    let cursor = 0;
-    if (preSetupSec > 0) {
-      segs.push({ cls: "tl-acclim", w: acclim > 0 ? acclim : autorefBase, txt: acclim > 0 ? "Acclim" : "Autoref", t0: 0, t1: preSetupSec });
-      cursor = preSetupSec;
-    }
+    preSetupSec = pushPreSetupSegs(segs, acclim, autorefBase);
+    let cursor = preSetupSec;
     if (preDur > 0) {
       segs.push({ cls: isOff ? activeCls : "tl-dark", w: preDur, txt: "Base", t0: cursor, t1: cursor + preDur });
       cursor += preDur;
@@ -213,12 +243,8 @@ function renderTimeline(cfg, s4) {
     const trialDur = bin + itiDur;
     const tapWindow = Math.min(0.8, bin);
     const baseCls = sp.vibAmbient === "LIGHT" ? activeCls : "tl-dark";
-    preSetupSec = acclim + autorefBase;
-    let cursor = 0;
-    if (preSetupSec > 0) {
-      segs.push({ cls: "tl-acclim", w: acclim > 0 ? acclim : autorefBase, txt: acclim > 0 ? "Acclim" : "Autoref", t0: 0, t1: preSetupSec });
-      cursor = preSetupSec;
-    }
+    preSetupSec = pushPreSetupSegs(segs, acclim, autorefBase);
+    let cursor = preSetupSec;
     if (preDur > 0) {
       segs.push({ cls: baseCls, w: preDur, txt: "Base", t0: cursor, t1: cursor + preDur });
       cursor += preDur;
@@ -248,12 +274,8 @@ function renderTimeline(cfg, s4) {
       ? sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav")
       : sanitizeAudioAsset(sp.audioFile || "tone.wav");
     const baseCls = sp.audioAmbient === "LIGHT" ? activeCls : "tl-dark";
-    preSetupSec = acclim + autorefBase;
-    let cursor = 0;
-    if (preSetupSec > 0) {
-      segs.push({ cls: "tl-acclim", w: acclim > 0 ? acclim : autorefBase, txt: acclim > 0 ? "Acclim" : "Autoref", t0: 0, t1: preSetupSec });
-      cursor = preSetupSec;
-    }
+    preSetupSec = pushPreSetupSegs(segs, acclim, autorefBase);
+    let cursor = preSetupSec;
     if (preDur > 0) {
       segs.push({ cls: baseCls, w: preDur, txt: "Base", t0: cursor, t1: cursor + preDur });
       cursor += preDur;
@@ -287,12 +309,8 @@ function renderTimeline(cfg, s4) {
     const pulseTrialDur = bin + itiDur;
     const ppiTrialDur = isiSec + bin + itiDur;
     const baseCls = sp.ppiAmbient === "LIGHT" ? activeCls : "tl-dark";
-    preSetupSec = acclim + autorefBase;
-    let cursor = 0;
-    if (preSetupSec > 0) {
-      segs.push({ cls: "tl-acclim", w: acclim > 0 ? acclim : autorefBase, txt: acclim > 0 ? "Acclim" : "Autoref", t0: 0, t1: preSetupSec });
-      cursor = preSetupSec;
-    }
+    preSetupSec = pushPreSetupSegs(segs, acclim, autorefBase);
+    let cursor = preSetupSec;
     if (preDur > 0) {
       segs.push({ cls: baseCls, w: preDur, txt: "Base", t0: cursor, t1: cursor + preDur });
       cursor += preDur;
@@ -313,9 +331,13 @@ function renderTimeline(cfg, s4) {
     desc.textContent = `${totalTrials} trials (${isAlt ? "Alt Pulse/PPI" : "PPI only"} · ${prepulse}+${isiMs}ms+${pulse})`;
   } else if (cfg.stimId === "circadian") {
     const c = computeCircadianSchedule(cfg);
+    circAutorefSec = c.autoref;
     const n = Math.min(5, c.days);
-    preSetupSec = c.autoref;
-    let cursor = c.autoref;
+    preSetupSec = pushPreSetupSegs(segs, 0, c.autoref, {
+      isCircadian: true,
+      autorefW: c.autoref / 3600
+    });
+    let cursor = preSetupSec;
     const lightDur = c.lightHrs * c.hourDurSec;
     const darkDur = c.darkHrs * c.hourDurSec;
     for (let i = 0; i < n; i++) {
@@ -326,10 +348,10 @@ function renderTimeline(cfg, s4) {
           const dawnEnd = dayStart + c.rampDurSec;
           const dawnVisW = Math.min(c.lightHrs * 0.45, Math.max(0.8, c.rampMin / 25));
           const steadyLightW = Math.max(0.4, c.lightHrs - dawnVisW);
-          segs.push({ cls: "tl-dawn", w: dawnVisW, txt: "", t0: segs.length === 0 ? 0 : dayStart, t1: dawnEnd });
+          segs.push({ cls: "tl-dawn", w: dawnVisW, txt: "", t0: dayStart, t1: dawnEnd });
           segs.push({ cls: activeCls, w: steadyLightW, txt: `${c.lightHrs}h L`, t0: dawnEnd, t1: lightEnd });
         } else {
-          segs.push({ cls: activeCls, w: c.lightHrs, txt: `${c.lightHrs}h L`, t0: segs.length === 0 ? 0 : dayStart, t1: lightEnd });
+          segs.push({ cls: activeCls, w: c.lightHrs, txt: `${c.lightHrs}h L`, t0: dayStart, t1: lightEnd });
         }
         cursor = lightEnd;
       }
@@ -343,7 +365,7 @@ function renderTimeline(cfg, s4) {
           segs.push({ cls: "tl-dusk", w: duskVisW, txt: "", t0: darkStart, t1: duskEnd });
           segs.push({ cls: "tl-dark", w: steadyDarkW, txt: `${c.darkHrs}h D`, t0: duskEnd, t1: darkEnd });
         } else {
-          segs.push({ cls: "tl-dark", w: c.darkHrs, txt: `${c.darkHrs}h D`, t0: segs.length === 0 ? 0 : darkStart, t1: darkEnd });
+          segs.push({ cls: "tl-dark", w: c.darkHrs, txt: `${c.darkHrs}h D`, t0: darkStart, t1: darkEnd });
         }
         cursor = darkEnd;
       }
@@ -352,7 +374,7 @@ function renderTimeline(cfg, s4) {
       segs.push({ cls: "tl-acclim", w: Math.max(1, c.hrsPerDay), txt: `+${c.days - n}d`, t0: cursor, t1: s4.totalRuntimeSec });
     }
     if (segs.length === 0) {
-      segs.push({ cls: c.lightHrs > 0 ? activeCls : "tl-dark", w: 1, txt: "Autoref", t0: 0, t1: Math.max(1, s4.totalRuntimeSec) });
+      segs.push({ cls: "tl-autoref", w: 1, txt: "Autoref", shortTxt: "AR", t0: 0, t1: Math.max(1, s4.totalRuntimeSec) });
     }
     desc.textContent = `${c.days} cycle(s) of ${c.lightHrs}h ${activeShort} : ${c.darkHrs}h Dark${c.hasDawnDusk ? ` (incl. ${c.rampMin}m dawn/dusk)` : ""}`;
   } else if (cfg.stimId === "multi_phase") {
@@ -360,12 +382,8 @@ function renderTimeline(cfg, s4) {
     const cycles = Math.max(1, parseInt(sp.mpCycles, 10) || 1);
     const cyc = Math.min(4, cycles);
     const comp = compileMultiTrackSlices(cfg.timelineClips, sp.mpTimelineSec, sp.timeBinSec, cfg.thermostatTemp);
-    preSetupSec = acclim + autorefBase;
-    let cursor = 0;
-    if (preSetupSec > 0) {
-      segs.push({ cls: "tl-acclim", w: acclim > 0 ? acclim : autorefBase, txt: acclim > 0 ? "Acclim" : "Autoref", t0: 0, t1: preSetupSec });
-      cursor = preSetupSec;
-    }
+    preSetupSec = pushPreSetupSegs(segs, acclim, autorefBase);
+    let cursor = preSetupSec;
     for (let c = 0; c < cyc; c++) {
       comp.slices.forEach(sl => {
         const nLights = sl.lights.length;
@@ -418,12 +436,8 @@ function renderTimeline(cfg, s4) {
     const steps = computeTempRampSteps(sp.rampStartTemp, sp.rampEndTemp, sp.rampStepTemp);
     const minT = Math.min(...steps), maxT = Math.max(...steps);
     const span = Math.max(1, maxT - minT);
-    preSetupSec = acclim + autorefBase;
-    let cursor = 0;
-    if (preSetupSec > 0) {
-      segs.push({ cls: "tl-acclim", w: acclim > 0 ? acclim : autorefBase, txt: acclim > 0 ? "Acclim" : "Autoref", t0: 0, t1: preSetupSec });
-      cursor = preSetupSec;
-    }
+    preSetupSec = pushPreSetupSegs(segs, acclim, autorefBase);
+    let cursor = preSetupSec;
     steps.forEach(t => {
       const ratio = (t - minT) / span;
       const bucket = ratio < 0.25 ? "tl-temp-1" : (ratio < 0.55 ? "tl-temp-2" : (ratio < 0.8 ? "tl-temp-3" : "tl-temp-4"));
@@ -431,6 +445,15 @@ function renderTimeline(cfg, s4) {
       cursor += stepDur;
     });
     desc.textContent = `${steps.length} thermal step(s): ${steps[0]}°C -> ${steps[steps.length - 1]}°C (${sp.rampHoldSec}s/step)`;
+  }
+
+  // Minimum-visibility floor for .tl-autoref on long assays (preserves exact timelineModel pixel parity)
+  const rawSumW = segs.reduce((a, b) => a + b.w, 0) || 1;
+  for (const s of segs) {
+    if (s.cls === "tl-autoref" && segs.length > 1 && s.w / rawSumW < 0.04) {
+      const rawOtherW = rawSumW - s.w;
+      if (rawOtherW > 0) s.w = rawOtherW * 0.045;
+    }
   }
 
   const sumW = segs.reduce((a, b) => a + b.w, 0) || 1;
@@ -454,8 +477,21 @@ function renderTimeline(cfg, s4) {
   bar.classList.toggle("has-overlap", segs.some(s => s.cls === "tl-overlap"));
   bar.innerHTML = segs.map(s => {
     const pct = (s.w / sumW) * 100;
-    return `<div class="tl-seg ${s.cls}" style="flex:${s.w} 0 0">${pct > 11 ? s.txt : ""}</div>`;
+    const isPre = s.cls === "tl-acclim" || s.cls === "tl-autoref";
+    const label = isPre
+      ? (pct >= 8.5 ? s.txt : (pct >= 3.5 ? (s.shortTxt || "") : ""))
+      : (pct > 11 ? s.txt : "");
+    const durSec = Math.max(0, Math.round((s.t1 || 0) - (s.t0 || 0)));
+    const fallbackName = s.txt || s.cls.replace(/^tl-/, "").toUpperCase();
+    const tipText = s.tip || `${fallbackName} (${formatDuration(durSec)})`;
+    return `<div class="tl-seg ${s.cls}" style="flex:${s.w} 0 0" title="${escTimelineAttr(tipText)}">${label}</div>`;
   }).join("");
 
-  total.textContent = `Est. Runtime: ${formatDuration(s4.totalRuntimeSec)}`;
+  if (cfg.stimId === "circadian" && circAutorefSec > 0) {
+    total.textContent = `Est. Runtime: ${formatDuration(s4.totalRuntimeSec)} (incl. ${formatDuration(circAutorefSec)} init autoref)`;
+  } else if (cfg.stimId !== "circadian" && autorefBase > 0) {
+    total.textContent = `Est. Runtime: ${formatDuration(s4.totalRuntimeSec)} (incl. \u2264${formatDuration(autorefBase)} autoref)`;
+  } else {
+    total.textContent = `Est. Runtime: ${formatDuration(s4.totalRuntimeSec)}`;
+  }
 }

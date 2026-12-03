@@ -1582,6 +1582,32 @@ try {
           mixedStrobeDiffClean &&
           wraparoundStateParity;
 
+        // Timeline bar separates Acclim (0..10s) & Autoref (10..70s) with tooltips, #timelineTotal note & scrub parity
+        const prevAcclim = state.stimParams.acclimSec;
+        state.stimParams.acclimSec = 10;
+        refreshAll();
+        const cfgTl10 = readConfig();
+        const tlAccEl = document.querySelector("#timelineBar .tl-acclim");
+        const tlArEl = document.querySelector("#timelineBar .tl-autoref");
+        const tlSegs = timelineModel?.segs || [];
+        const accSeg = tlSegs.find((s) => s.cls === "tl-acclim");
+        const arSeg = tlSegs.find((s) => s.cls === "tl-autoref");
+        const tAccMid = accSeg ? timelineRatioToSec((accSeg.x0 + accSeg.x1) / 2) : -1;
+        const tArMid = arSeg ? timelineRatioToSec((arSeg.x0 + arSeg.x1) / 2) : -1;
+        const tlTotalTxt = document.getElementById("timelineTotal")?.textContent || "";
+        const timelineSplitOk =
+          Boolean(tlAccEl) && Boolean(tlArEl) &&
+          (tlAccEl.getAttribute("title") || "").includes("Acclimation") &&
+          (tlArEl.getAttribute("title") || "").includes("Autoreference") &&
+          accSeg?.t0 === 0 && accSeg?.t1 === 10 &&
+          arSeg?.t0 === 10 && arSeg?.t1 === 70 &&
+          tlTotalTxt.includes(`\u2264${formatDuration(60)} autoref`) &&
+          sampleAssayStateAtTime(cfgTl10, tAccMid).phaseName === "ACCLIMATION" &&
+          sampleAssayStateAtTime(cfgTl10, tArMid).phaseName === "AUTOREFERENCING" &&
+          Math.abs(timelineRatioToSec(timelineSecToPct(35) / 100) - 35) < 1e-3;
+        state.stimParams.acclimSec = prevAcclim;
+        refreshAll();
+
         // Round-trip save & reopen preserves all 28 clips
         const saved = buildExperimentPayload();
         applyExperimentData(saved);
@@ -1604,6 +1630,7 @@ try {
           allTriggersAfterBegin,
           diffLedOk,
           simOk,
+          timelineSplitOk,
           roundTripOk
         };
       });
@@ -1696,7 +1723,7 @@ try {
           samplerParity: s4DD.totalRuntimeSec === smpDDAutoref.totalRuntimeSec &&
             Object.values(smpDDAutoref.topChannels).every((v) => v === 0) &&
             Object.values(smpDDRec.topChannels).every((v) => v === 0),
-          timelineDD: tlDDCls.length > 0 && tlDDCls.every((c) => c.includes("tl-dark")) &&
+          timelineDD: tlDDCls.length > 1 && tlDDCls[0].includes("tl-autoref") && tlDDCls.slice(1).every((c) => c.includes("tl-dark")) &&
             tlDDDesc.includes("0h") && tlDDDesc.includes("24h Dark") && !tlDDDesc.includes("dawn/dusk"),
           preflightSuppress: !ddUvChecks.some((c) => /UV/i.test(c.title)) && !ddZ2Checks.some((c) => /Dawn\/Dusk/i.test(c.title)),
           roundTripOk: ddReopenOk
@@ -1749,12 +1776,29 @@ try {
           balanced: isBalanced(s400.code),
           runtimeAndRows: s400.totalRuntimeSec === 300 && s400.totalRows === 0 && smp00.totalRuntimeSec === 300,
           startsDark: s400.code.split("ACTION MAIN")[1].split("COMPLETE")[0].includes("INVOKE(LIGHTS_OFF,1)"),
-          timelineSafe: tl00Segs.length === 1 && tl00Segs[0].txt === "Autoref" && tl00Segs[0].cls.includes("tl-dark") && !String(tl00Segs[0].flex).includes("NaN")
+          timelineSafe: tl00Segs.length === 1 && tl00Segs[0].txt === "Autoref" && tl00Segs[0].cls.includes("tl-autoref") && !String(tl00Segs[0].flex).includes("NaN")
         };
 
-        // 5) Bonus zero-falsy fix: #autorefTimeout = 0 (js/read-config.js)
+        // 5) Bonus zero-falsy fix: #autorefTimeout = 0 (js/read-config.js) + Acclim/Autoref timeline split (baseline & circadian 12L:12D)
         document.querySelector('[data-stim="baseline"]').click();
+        setField('#stimParamsBox [data-sp="acclimSec"]', 0);
+        setField("#autorefTimeout", 60);
+        const tlBaseArOnly = {
+          noAcclim: !document.querySelector("#timelineBar .tl-acclim"),
+          hasAutoref: Boolean(document.querySelector("#timelineBar .tl-autoref")),
+          segBounds: timelineModel?.segs?.[0]?.cls === "tl-autoref" && timelineModel.segs[0].t0 === 0 && timelineModel.segs[0].t1 === 60,
+          totalMentionsAr: (document.getElementById("timelineTotal")?.textContent || "").includes(`\u2264${formatDuration(60)} autoref`)
+        };
+
+        setField('#stimParamsBox [data-sp="acclimSec"]', 120);
         setField("#autorefTimeout", 0);
+        const tlBaseAccOnly = {
+          hasAcclim: Boolean(document.querySelector("#timelineBar .tl-acclim")),
+          noAutoref: !document.querySelector("#timelineBar .tl-autoref"),
+          segBounds: timelineModel?.segs?.[0]?.cls === "tl-acclim" && timelineModel.segs[0].t0 === 0 && timelineModel.segs[0].t1 === 120,
+          totalOmitsAr: !/autoref/i.test(document.getElementById("timelineTotal")?.textContent || "")
+        };
+
         const cfgAr = readConfig();
         const s3Ar = refreshAll._latestBundle[3].code;
         const s4Ar = refreshAll._latestBundle[4];
@@ -1762,13 +1806,37 @@ try {
         const savedAr = buildExperimentPayload();
         applyExperimentData(savedAr);
         const arReopenVal = document.getElementById("autorefTimeout").value;
+        const roundTripZero = String(arReopenVal) === "0" && readConfig().autorefTimeout === 0;
+
+        // Circadian 12L:12D 2d: initial .tl-autoref (0..300) before Day 1 (t0=300), scrub -> AUTOREFERENCING, #timelineTotal notes 5m 00s init autoref
+        document.querySelector('[data-stim="circadian"]').click();
+        setField('#stimParamsBox [data-sp="lightHours"]', 12);
+        setField('#stimParamsBox [data-sp="darkHours"]', 12);
+        setField('#stimParamsBox [data-sp="numDays"]', 2);
+        setField('#stimParamsBox [data-sp="circRampMin"]', 0);
+        const cfgCirc12 = readConfig();
+        const circArEl = document.querySelector("#timelineBar .tl-autoref");
+        const circSegs = timelineModel?.segs || [];
+        const circArMid = circSegs[0] ? timelineRatioToSec((circSegs[0].x0 + circSegs[0].x1) / 2) : -1;
+        const tlCircAr = {
+          hasAutorefEl: Boolean(circArEl) && (circArEl.getAttribute("title") || "").includes("AUTOREF_MODE,2"),
+          arBounds: circSegs[0]?.cls === "tl-autoref" && circSegs[0].t0 === 0 && circSegs[0].t1 === 300,
+          day1StartsAt300: circSegs[1]?.t0 === 300,
+          minVisWidth: (circSegs[0]?.x1 - circSegs[0]?.x0) >= 0.035,
+          scrubSamplesAutoref: sampleAssayStateAtTime(cfgCirc12, circArMid).phaseName === "AUTOREFERENCING",
+          totalMentionsInitAr: (document.getElementById("timelineTotal")?.textContent || "").includes(`${formatDuration(300)} init autoref`)
+        };
+
         const autorefResult = {
           cfgZero: cfgAr.autorefTimeout === 0,
           step3Zero: s3Ar.includes("DEFINE AUTOREF_TIME 0"),
           step4Zero: s4Ar.code.includes("SET(AUTOREF_TIMEOUT,0)"),
           runtimeParity: s4Ar.totalRuntimeSec === smpAr.totalRuntimeSec &&
             s4Ar.totalRuntimeSec === (parseIntOr(cfgAr.sp.acclimSec, 0) + parseIntOr(cfgAr.sp.durationSec, 600)),
-          roundTripZero: String(arReopenVal) === "0" && readConfig().autorefTimeout === 0
+          roundTripZero,
+          tlBaseArOnly: Object.values(tlBaseArOnly).every(Boolean),
+          tlBaseAccOnly: Object.values(tlBaseAccOnly).every(Boolean),
+          tlCircAr: Object.values(tlCircAr).every(Boolean)
         };
 
         return { preResults, prePayloads, ddResult, savedDD, llResult, savedLL, zeroCircResult, saved00, autorefResult };

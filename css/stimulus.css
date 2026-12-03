@@ -89,6 +89,17 @@
 }
 
 .tl-acclim { background: #d8dee4; color: #24292f; }
+.tl-autoref {
+  background: repeating-linear-gradient(
+    -45deg,
+    #e2e8f0 0px,
+    #e2e8f0 5px,
+    #cbd5e1 5px,
+    #cbd5e1 10px
+  );
+  color: #1e293b;
+  text-shadow: 0 0 3px rgba(255, 255, 255, 0.88);
+}
 .tl-light  { background: #fff8c5; color: #7d4e00; }
 .tl-dark   { background: #24292f; color: #f0f6fc; }
 .tl-pulse  { background: #ff818266; color: #82071e; }
