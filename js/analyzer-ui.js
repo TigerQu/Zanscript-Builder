@@ -3824,10 +3824,24 @@
       : [];
 
     const bracketTopSpace = sigBrackets.length > 0 ? (18 + sigBrackets.length * 20) : 0;
-    const W = 880, H = 300 + bracketTopSpace;
+    const nCats = ds ? ds.categories.length : 0;
+    const nGrps = ds ? ds.groups.length : 0;
+    const W = 880;
+    const mLeft = 62, mRight = 24;
+    const pw = W - mLeft - mRight;
+    const catSlotW = pw / Math.max(1, singleCat ? nGrps : nCats);
+
+    const sliceTokenMatch = (lbl) => /^S(\d+)(?:_|$)/i.exec(String(lbl || "").trim());
+    const sliceMatchCount = (!singleCat && ds)
+      ? ds.categories.reduce((cnt, c) => cnt + (sliceTokenMatch(c.label) ? 1 : 0), 0)
+      : 0;
+    const isCompactSliceLabels = Boolean(!singleCat && nCats > 0 && catSlotW < 42 && (sliceMatchCount / nCats) >= 0.7);
+    const useRotatedXLabels = Boolean(!singleCat && nCats > 0 && !isCompactSliceLabels && catSlotW < 62);
+
+    const mBottom = useRotatedXLabels ? 72 : (isCompactSliceLabels ? 46 : 44);
+    const H = 300 + bracketTopSpace + (mBottom - 44);
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    const m = { left: 62, right: 24, top: 22 + bracketTopSpace, bottom: 44 };
-    const pw = W - m.left - m.right;
+    const m = { left: mLeft, right: mRight, top: 22 + bracketTopSpace, bottom: mBottom };
     const ph = H - m.top - m.bottom;
 
     if (!ds || !ds.categories.length || !ds.groups.length) {
@@ -3860,8 +3874,17 @@
       return;
     }
 
-    const span = Math.max(1e-6, yHi - yLo);
-    const yTicksObj = niceTicks(yLo - (yLo < 0 ? span * 0.12 : 0), yHi + span * 0.12, 5);
+    const rawSpan = yHi - yLo;
+    let yTicksObj;
+    if (!Number.isFinite(rawSpan) || rawSpan < 1e-9) {
+      const flatMax = yLo === 0
+        ? (ds.unit === "%" ? 100 : 10)
+        : (yHi > 0 ? yHi * 1.2 : (yLo < 0 ? 0 : 10));
+      const flatMin = yLo < 0 ? yLo * 1.2 : 0;
+      yTicksObj = niceTicks(flatMin, flatMax, 5);
+    } else {
+      yTicksObj = niceTicks(yLo - (yLo < 0 ? rawSpan * 0.12 : 0), yHi + rawSpan * 0.12, 5);
+    }
     const yMin = yTicksObj.min;
     const yMax = Math.max(yMin + 1e-6, yTicksObj.max);
     const sy = (v) => m.top + ph - ((v - yMin) / (yMax - yMin)) * ph;
@@ -3872,7 +3895,7 @@
       const yy = sy(tv);
       if (yy < m.top - 1 || yy > m.top + ph + 1) continue;
       out += `<line x1="${m.left}" y1="${yy.toFixed(1)}" x2="${m.left + pw}" y2="${yy.toFixed(1)}" stroke="${tv === 0 ? "#94a3b8" : "#edf1f5"}" stroke-width="1"/>`;
-      out += `<text x="${m.left - 8}" y="${(yy + 3.5).toFixed(1)}" font-size="10.5" fill="#59636e" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${esc(fmtTick(tv, yTicksObj.step))}</text>`;
+      out += `<text class="az-y-label" x="${m.left - 8}" y="${(yy + 3.5).toFixed(1)}" font-size="10.5" fill="#59636e" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${esc(fmtTick(tv, yTicksObj.step))}</text>`;
     }
 
     let refPillMarkup = "";
@@ -3897,9 +3920,6 @@
     out += `<line x1="${m.left}" y1="${m.top + ph}" x2="${m.left + pw}" y2="${m.top + ph}" stroke="#94a3b8" stroke-width="1"/>`;
     out += `<text transform="rotate(-90)" x="${-(m.top + ph / 2)}" y="16" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle">${esc(ds.yLabel)}</text>`;
 
-    const nCats = ds.categories.length;
-    const nGrps = ds.groups.length;
-    const catSlotW = pw / Math.max(1, singleCat ? nGrps : nCats);
     let dotsMarkup = "";
     const singleGroupX = {};
 
@@ -3914,7 +3934,8 @@
           const yVal = sy(bar.mean);
           const yTop = Math.min(zeroY, yVal);
           const bh = Math.max(1, Math.abs(zeroY - yVal));
-          out += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-width="1.5"/>`;
+          const barTip = `${cat.label} · ${bar.group}: ${fmtNum(bar.mean, 2)}${ds.unit ? " " + ds.unit : ""} (n=${bar.n})`;
+          out += `<rect class="az-comp-bar" x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-width="1.5"><title>${esc(barTip)}</title></rect>`;
           if (bar.n > 1 && bar.sem > 0) {
             const eTop = sy(bar.mean + bar.sem), eBot = sy(bar.mean - bar.sem);
             out += `<line x1="${cx.toFixed(1)}" y1="${eTop.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${eBot.toFixed(1)}" stroke="${col}" stroke-width="1.6"/>`;
@@ -3929,15 +3950,22 @@
           dotsMarkup += `<circle class="az-scatter-dot" cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="3.9" fill="${col}" stroke="#ffffff" stroke-width="1.1" style="cursor:pointer;" data-dot-well="${esc(pt.label || pt.well)}" data-dot-group="${esc(bar.group)}" data-dot-cat="${esc(cat.label)}" data-dot-val="${pt.value}" data-dot-unit="${esc(ds.unit)}"/>`;
         }
         const lbl = bar.group.length > 18 ? bar.group.slice(0, 17) + "…" : bar.group;
-        out += `<text x="${cx.toFixed(1)}" y="${m.top + ph + 18}" font-size="11.5" font-weight="600" fill="#1f2328" text-anchor="middle">${esc(lbl)}</text>`;
+        out += `<text class="az-x-label" x="${cx.toFixed(1)}" y="${m.top + ph + 18}" font-size="11.5" font-weight="600" fill="#1f2328" text-anchor="middle">${esc(lbl)}<title>${esc(bar.group)}</title></text>`;
         out += `<text x="${cx.toFixed(1)}" y="${m.top + ph + 32}" font-size="10" fill="#59636e" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">n=${esc(fmtNUnit(bar.n, a))}</text>`;
       });
     } else {
-      const innerPad = Math.min(20, catSlotW * 0.14);
-      const availW = Math.max(16, catSlotW - innerPad * 2);
-      const gap = nGrps > 1 ? Math.min(8, availW * 0.08) : 0;
-      const barW = Math.min(54, Math.max(12, (availW - gap * (nGrps - 1)) / nGrps));
+      const innerPad = Math.min(20, catSlotW * 0.12);
+      const availW = Math.max(3, catSlotW - innerPad * 2);
+      const gap = nGrps > 1 ? Math.min(8, availW * 0.10) : 0;
+      const barW = Math.min(54, Math.max(2.5, (availW - gap * (nGrps - 1)) / nGrps));
+      const dotR = catSlotW < 22 ? 2.4 : (catSlotW < 36 ? 2.9 : 3.5);
+      const dotStrokeW = catSlotW < 22 ? 0.7 : 1;
       const clusterW = barW * nGrps + gap * (nGrps - 1);
+
+      const labelStep = isCompactSliceLabels
+        ? Math.max(1, Math.ceil(28 / catSlotW))
+        : (useRotatedXLabels ? Math.max(1, Math.ceil(18 / catSlotW)) : 1);
+      let lastDrawnLabelX = -Infinity;
 
       ds.categories.forEach((cat, ci) => {
         const catCenter = m.left + (ci + 0.5) * catSlotW;
@@ -3950,26 +3978,50 @@
             const yVal = sy(bar.mean);
             const yTop = Math.min(zeroY, yVal);
             const bh = Math.max(1, Math.abs(zeroY - yVal));
-            out += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2.5" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-width="1.4"/>`;
+            const barTip = `${cat.label} · ${bar.group}: ${fmtNum(bar.mean, 2)}${ds.unit ? " " + ds.unit : ""} (n=${bar.n})`;
+            out += `<rect class="az-comp-bar" x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="${barW < 6 ? "1" : "2.5"}" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-width="${barW < 6 ? "1" : "1.4"}"><title>${esc(barTip)}</title></rect>`;
             if (bar.n > 1 && bar.sem > 0) {
               const eTop = sy(bar.mean + bar.sem), eBot = sy(bar.mean - bar.sem);
               const cap = Math.min(5, barW * 0.28);
-              out += `<line x1="${cx.toFixed(1)}" y1="${eTop.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${eBot.toFixed(1)}" stroke="${col}" stroke-width="1.4"/>`;
-              out += `<line x1="${(cx - cap).toFixed(1)}" y1="${eTop.toFixed(1)}" x2="${(cx + cap).toFixed(1)}" y2="${eTop.toFixed(1)}" stroke="${col}" stroke-width="1.4"/>`;
-              out += `<line x1="${(cx - cap).toFixed(1)}" y1="${eBot.toFixed(1)}" x2="${(cx + cap).toFixed(1)}" y2="${eBot.toFixed(1)}" stroke="${col}" stroke-width="1.4"/>`;
+              out += `<line x1="${cx.toFixed(1)}" y1="${eTop.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${eBot.toFixed(1)}" stroke="${col}" stroke-width="${barW < 6 ? "1.1" : "1.4"}"/>`;
+              out += `<line x1="${(cx - cap).toFixed(1)}" y1="${eTop.toFixed(1)}" x2="${(cx + cap).toFixed(1)}" y2="${eTop.toFixed(1)}" stroke="${col}" stroke-width="${barW < 6 ? "1.1" : "1.4"}"/>`;
+              out += `<line x1="${(cx - cap).toFixed(1)}" y1="${eBot.toFixed(1)}" x2="${(cx + cap).toFixed(1)}" y2="${eBot.toFixed(1)}" stroke="${col}" stroke-width="${barW < 6 ? "1.1" : "1.4"}"/>`;
             }
           }
-          const jSpan = barW * 0.30;
+          const jSpan = Math.min(barW * 0.30, Math.max(0.8, (catSlotW / Math.max(1, nGrps)) * 0.26));
           for (const pt of bar.points) {
             const dx = cx + deterministicJitter(pt.label || pt.well, jSpan);
             const dy = sy(pt.value);
-            dotsMarkup += `<circle class="az-scatter-dot" cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="3.5" fill="${col}" stroke="#ffffff" stroke-width="1" style="cursor:pointer;" data-dot-well="${esc(pt.label || pt.well)}" data-dot-group="${esc(bar.group)}" data-dot-cat="${esc(cat.label)}" data-dot-val="${pt.value}" data-dot-unit="${esc(ds.unit)}"/>`;
+            dotsMarkup += `<circle class="az-scatter-dot" cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="${dotR}" fill="${col}" stroke="#ffffff" stroke-width="${dotStrokeW}" style="cursor:pointer;" data-dot-well="${esc(pt.label || pt.well)}" data-dot-group="${esc(bar.group)}" data-dot-cat="${esc(cat.label)}" data-dot-val="${pt.value}" data-dot-unit="${esc(ds.unit)}"/>`;
           }
         });
 
-        const maxChars = Math.max(6, Math.floor(catSlotW / 7.2));
-        const lbl = cat.label.length > maxChars ? cat.label.slice(0, maxChars - 1) + "…" : cat.label;
-        out += `<text x="${catCenter.toFixed(1)}" y="${m.top + ph + 20}" font-size="11.5" font-weight="600" fill="#1f2328" text-anchor="middle">${esc(lbl)}</text>`;
+        if (isCompactSliceLabels) {
+          out += `<line x1="${catCenter.toFixed(1)}" y1="${(m.top + ph).toFixed(1)}" x2="${catCenter.toFixed(1)}" y2="${(m.top + ph + 4).toFixed(1)}" stroke="#94a3b8" stroke-width="1"/>`;
+          const isStride = ci === 0 || (ci % labelStep === 0);
+          const isLastClear = (ci === nCats - 1) && (catCenter - lastDrawnLabelX >= 24);
+          if (isStride || isLastClear) {
+            const sm = sliceTokenMatch(cat.label);
+            const disp = sm ? `S${sm[1]}` : (cat.label.length > 5 ? cat.label.slice(0, 4) + "…" : cat.label);
+            out += `<text class="az-x-label" x="${catCenter.toFixed(1)}" y="${(m.top + ph + 18).toFixed(1)}" font-size="10" font-weight="600" fill="#1f2328" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${esc(disp)}<title>${esc(cat.label)}</title></text>`;
+            lastDrawnLabelX = catCenter;
+          }
+        } else if (useRotatedXLabels) {
+          out += `<line x1="${catCenter.toFixed(1)}" y1="${(m.top + ph).toFixed(1)}" x2="${catCenter.toFixed(1)}" y2="${(m.top + ph + 4).toFixed(1)}" stroke="#94a3b8" stroke-width="1"/>`;
+          const isStride = ci === 0 || (ci % labelStep === 0);
+          const isLastClear = (ci === nCats - 1) && (catCenter - lastDrawnLabelX >= 18);
+          if (isStride || isLastClear) {
+            const lbl = cat.label.length > 14 ? cat.label.slice(0, 13) + "…" : cat.label;
+            const lx = catCenter;
+            const ly = m.top + ph + 11;
+            out += `<text class="az-x-label" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" transform="rotate(-38 ${lx.toFixed(1)} ${ly.toFixed(1)})" font-size="10" font-weight="600" fill="#1f2328" text-anchor="end">${esc(lbl)}<title>${esc(cat.label)}</title></text>`;
+            lastDrawnLabelX = catCenter;
+          }
+        } else {
+          const maxChars = Math.max(6, Math.floor(catSlotW / 7.2));
+          const lbl = cat.label.length > maxChars ? cat.label.slice(0, maxChars - 1) + "…" : cat.label;
+          out += `<text class="az-x-label" x="${catCenter.toFixed(1)}" y="${(m.top + ph + 20).toFixed(1)}" font-size="11.5" font-weight="600" fill="#1f2328" text-anchor="middle">${esc(lbl)}<title>${esc(cat.label)}</title></text>`;
+        }
       });
     }
 

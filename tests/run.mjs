@@ -5654,6 +5654,103 @@ try {
         };
       });
 
+      // 5. Phase & Group comparison chart: all-zero 49-phase Multi-Track (full-height 0..10 Y ticks + compact S1..S49 zero-overlap X labels + bars fit slot) & dense 20-phase non-S{n} rotated X labels
+      const phases49 = Array.from({ length: 49 }, (_, i) => `S${i + 1}_${i === 0 ? "DARK" : (i === 48 ? "WHITE_U_WHITE" : "WHITE_RAMP")}_22C`);
+      const zero49Rows = [["RUNTIME", "TEMP_C", "PHASE", "TIME_BIN", ...wells6.map((w) => "DIST_" + w)].join(",")];
+      phases49.forEach((ph, i) => {
+        zero49Rows.push([i + 1, "22.8", ph, i + 1, ...wells6.map(() => "0.00")].join(","));
+      });
+      await page.click('#analyzerStepper [data-goto="data"]');
+      await page.click("#clearAllBtn");
+      await page.setInputFiles("#analyzerFileInput", {
+        name: "zero_49phase_multitrack.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(zero49Rows.join("\n") + "\n", "utf8")
+      });
+      await page.waitForFunction(() => window.ZANTIKS_ANALYZER_UI.getState().summaryParsed?.filename === "zero_49phase_multitrack.csv");
+      await page.click('#analyzerStepper [data-goto="plots"]');
+      await page.click('#chartTabsBar [data-chart-tab="comparison"]');
+      await page.selectOption("#compViewSel", "phase_totals");
+      const comp49Check = await page.evaluate(() => {
+        const svg = document.getElementById("compChartSvg");
+        const yEls = [...svg.querySelectorAll("text.az-y-label")];
+        const yTexts = yEls.map((el) => el.textContent.trim());
+        const yRects = yEls.map((el) => el.getBoundingClientRect());
+        const ySpanPx = yRects.length >= 2
+          ? Math.max(...yRects.map((r) => r.bottom)) - Math.min(...yRects.map((r) => r.top))
+          : 0;
+        const xEls = [...svg.querySelectorAll("text.az-x-label")];
+        const xShort = xEls.map((el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("").trim());
+        const xTitles = xEls.map((el) => el.querySelector("title")?.textContent?.trim() || "");
+        const xRects = xEls.map((el) => el.getBoundingClientRect());
+        let xOverlapCount = 0;
+        for (let i = 1; i < xRects.length; i++) {
+          if (xRects[i - 1].right > xRects[i].left) xOverlapCount++;
+        }
+        const bars = [...svg.querySelectorAll("rect.az-comp-bar")];
+        const slotW = (880 - 62 - 24) / 49;
+        const barsFitSlot = bars.length === 49 && bars.every((b) => {
+          const bw = parseFloat(b.getAttribute("width"));
+          return Number.isFinite(bw) && bw >= 2.5 && bw < slotW;
+        });
+        return {
+          yDistinctAndFullRange: yTexts.length >= 5 &&
+            new Set(yTexts).size === yTexts.length &&
+            yTexts[0] === "0" && yTexts[yTexts.length - 1] === "10" &&
+            !yTexts.includes("0.00") &&
+            ySpanPx >= 150,
+          xCompactSliceLabels: xShort.length >= 10 && xShort.length < 49 &&
+            xShort[0] === "S1" && xShort[xShort.length - 1] === "S49" &&
+            xShort.every((t) => /^S\d+$/.test(t)) &&
+            xTitles[0] === "S1_DARK_22C" && xTitles[xTitles.length - 1] === "S49_WHITE_U_WHITE_22C",
+          xZeroOverlap: xOverlapCount === 0,
+          barsFitSlot
+        };
+      });
+
+      const dense20Rows = [["RUNTIME", "TEMP_C", "PHASE", "TIME_BIN", ...wells6.map((w) => "DIST_" + w)].join(",")];
+      for (let i = 0; i < 20; i++) {
+        const ph = `CONDITION_${String(i + 1).padStart(2, "0")}`;
+        dense20Rows.push([(i + 1) * 10, "22.0", ph, i + 1, ...wells6.map((_, wi) => (8 + (i % 5) * 3 + wi).toFixed(2))].join(","));
+      }
+      await page.click('#analyzerStepper [data-goto="data"]');
+      await page.click("#clearAllBtn");
+      await page.setInputFiles("#analyzerFileInput", {
+        name: "dense_20phase_non_slice.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(dense20Rows.join("\n") + "\n", "utf8")
+      });
+      await page.waitForFunction(() => window.ZANTIKS_ANALYZER_UI.getState().summaryParsed?.filename === "dense_20phase_non_slice.csv");
+      await page.click('#analyzerStepper [data-goto="plots"]');
+      await page.click('#chartTabsBar [data-chart-tab="comparison"]');
+      await page.selectOption("#compViewSel", "phase_totals");
+      const comp20Check = await page.evaluate(() => {
+        const svg = document.getElementById("compChartSvg");
+        const svgRect = svg.getBoundingClientRect();
+        const vbParts = (svg.getAttribute("viewBox") || "").trim().split(/\s+/).map(Number);
+        const xEls = [...svg.querySelectorAll("text.az-x-label")];
+        const allRotated = xEls.length >= 10 && xEls.every((el) =>
+          (el.getAttribute("transform") || "").includes("rotate(-38 ") &&
+          el.getAttribute("text-anchor") === "end" &&
+          Boolean(el.querySelector("title")?.textContent?.trim())
+        );
+        const xs = xEls.map((el) => parseFloat(el.getAttribute("x")));
+        let minPerpSpacing = Infinity;
+        for (let i = 1; i < xs.length; i++) {
+          minPerpSpacing = Math.min(minPerpSpacing, (xs[i] - xs[i - 1]) * Math.sin((38 * Math.PI) / 180));
+        }
+        const allInsideSvg = xEls.every((el) => {
+          const r = el.getBoundingClientRect();
+          return r.left >= svgRect.left - 1 && r.right <= svgRect.right + 1 && r.bottom <= svgRect.bottom + 1;
+        });
+        return {
+          expandedHeight: vbParts[3] === 328,
+          allRotated,
+          nonOverlappingLanes: Number.isFinite(minPerpSpacing) && minPerpSpacing > 10,
+          allInsideSvg
+        };
+      });
+
       const ok =
         errors.length === 0 &&
         poolNamesOk &&
@@ -5669,9 +5766,11 @@ try {
         habitSvgCheck.curveCount >= 2 &&
         habitSvgCheck.allStartWithM &&
         habitSvgCheck.noneStartWithL &&
-        Object.values(singleRowCheck).every(Boolean);
-      report(ok, "Exported Python basename/scipy execution (pooled + special-char), ranked companion matching, Peri-Stimulus/Habituation M/L SVG paths & 1-row CSV QC pass",
-        ok ? "" : JSON.stringify({ errors, poolNamesOk, poolPyExec, spNamesOk, spPyExec, compRun2Check, compPlate10Check, compUnmatchedCheck, periSvgCheck, habitSvgCheck, singleRowCheck }));
+        Object.values(singleRowCheck).every(Boolean) &&
+        Object.values(comp49Check).every(Boolean) &&
+        Object.values(comp20Check).every(Boolean);
+      report(ok, "Exported Python basename/scipy execution (pooled + special-char), ranked companion matching, Peri-Stimulus/Habituation M/L, 1-row QC & dense Phase & Group charts pass",
+        ok ? "" : JSON.stringify({ errors, poolNamesOk, poolPyExec, spNamesOk, spPyExec, compRun2Check, compPlate10Check, compUnmatchedCheck, periSvgCheck, habitSvgCheck, singleRowCheck, comp49Check, comp20Check }));
       await page.close();
     }
   }
