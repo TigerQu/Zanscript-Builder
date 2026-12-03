@@ -221,22 +221,25 @@ function computePreflightChecks(cfgIn, bundleIn) {
     usesUv = cfg.ledColor === "UV";
   }
 
-  // Custom .wav audio asset reminder
-  const customAudioFiles = new Set();
-  if (cfg.stimId === "acoustic_startle" && sp.audioFile === "custom") {
-    const fn = sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav");
-    if (!AUDIO_BUILTINS.includes(fn)) customAudioFiles.add(fn);
+  // Audio .wav asset prerequisite warning (unit aborts immediately if LOAD(AUDIO_FILE, ...) misses Assets)
+  const requiredAudioFiles = new Set();
+  if (cfg.stimId === "acoustic_startle") {
+    const fn = sp.audioFile === "custom"
+      ? sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav")
+      : sanitizeAudioAsset(sp.audioFile || "tone.wav");
+    if (fn) requiredAudioFiles.add(fn);
   } else if (cfg.stimId === "multi_phase" && mpComp && mpComp.hasAnyAudioClip) {
     for (const sl of mpComp.slices) {
-      if (sl.audioTrigger && sl.audioFile && !AUDIO_BUILTINS.includes(sl.audioFile)) {
-        customAudioFiles.add(sl.audioFile);
+      if (sl.audioTrigger && sl.audioFile) {
+        requiredAudioFiles.add(sanitizeAudioAsset(sl.audioFile));
       }
     }
   }
-  if (customAudioFiles.size > 0) {
-    const filesStr = [...customAudioFiles].map(f => `"${f}"`).join(", ");
-    add("info", `Custom audio file required (${filesStr})`,
-      "Upload custom .wav audio files into the unit's Assets directory before running Step 4.", "stimulus");
+  if (requiredAudioFiles.size > 0) {
+    const filesStr = [...requiredAudioFiles].map(f => `"${f}"`).join(", ");
+    add("warn", `Audio .wav asset required on unit (${filesStr})`,
+      "Zantiks aborts the script immediately (leaving active LEDs and fan on) if LOAD(AUDIO_FILE, ...) cannot find the .wav file in the unit's Assets directory. Confirm these .wav files are uploaded in Assets (and that your unit has the audio option), or remove the AUDIO clip before running.",
+      "stimulus");
   }
 
   // Multi-track & Legacy MWP Z2 checks

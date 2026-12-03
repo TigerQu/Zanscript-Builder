@@ -493,7 +493,7 @@ function computeTempRampSteps(startRaw, endRaw, stepRaw) {
 }
 
 const OPTIONAL_STIM_PARAM_DEFAULTS = {
-  audioFile: "tone",
+  audioFile: "tone.wav",
   audioCustomFile: "stereo.wav",
   audioAmbient: "DARK",
   ppiPrepulse: "U3",

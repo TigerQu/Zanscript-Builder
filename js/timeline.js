@@ -246,7 +246,7 @@ function renderTimeline(cfg, s4) {
     const trialDur = bin + itiDur;
     const audioAsset = sp.audioFile === "custom"
       ? sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav")
-      : sanitizeAudioAsset(sp.audioFile || "tone");
+      : sanitizeAudioAsset(sp.audioFile || "tone.wav");
     const baseCls = sp.audioAmbient === "LIGHT" ? activeCls : "tl-dark";
     preSetupSec = acclim + autorefBase;
     let cursor = 0;

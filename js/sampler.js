@@ -212,7 +212,7 @@ function sampleAssayStateAtTime(cfg, tSecRaw) {
     const trialDur = bin + itiDur;
     const audioAsset = sp.audioFile === "custom"
       ? sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav")
-      : sanitizeAudioAsset(sp.audioFile || "tone");
+      : sanitizeAudioAsset(sp.audioFile || "tone.wav");
     if (sp.audioAmbient === "LIGHT") setSingleChannelOn(colId);
 
     totalRuntimeSec = acclim + autorefBase + preDur + pulses * trialDur;

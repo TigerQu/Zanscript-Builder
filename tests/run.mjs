@@ -737,6 +737,32 @@ try {
     {
       const { page } = await openFreshPage("#stimulus");
       const protoCheck = await page.evaluate(() => {
+        // 0) sanitizeAudioAsset legacy normalization + default acoustic_startle ("tone.wav") & preflight warn
+        const sanitizeAudioOk =
+          sanitizeAudioAsset("tone") === "tone.wav" &&
+          sanitizeAudioAsset("TONE") === "tone.wav" &&
+          sanitizeAudioAsset("mono") === "mono.wav" &&
+          sanitizeAudioAsset("stereo") === "stereo.wav" &&
+          sanitizeAudioAsset("chirp.wav") === "chirp.wav" &&
+          sanitizeAudioAsset("") === "tone.wav";
+
+        state.stimId = "acoustic_startle";
+        state.stimParams.audioFile = "tone.wav";
+        state.stimParams.numPulses = 3;
+        state.stimParams.preBaselineSec = 10;
+        state.stimParams.itiSec = 10;
+        state.stimParams.acclimSec = 20;
+        renderStimGrid();
+        renderStimParams();
+        refreshAll();
+        const defAudCode = refreshAll._latestBundle[4].code;
+        const defAudSlug = buildAssayDataSlug(refreshAll._latestCfg);
+        const defAudPf = computePreflightChecks(refreshAll._latestCfg, refreshAll._latestBundle);
+        const defAudOk =
+          defAudCode.includes('LOAD(AUDIO_FILE,"tone.wav")') &&
+          defAudSlug.includes("acoustic_3x_tone") &&
+          defAudPf.some((c) => c.level === "warn" && c.page === "stimulus" && c.title.includes("tone.wav"));
+
         // 1) Acoustic Startle with custom .wav
         state.stimId = "acoustic_startle";
         state.stimParams.audioFile = "custom";
@@ -787,6 +813,8 @@ try {
         const idxSnapEnd = ppiBlock.indexOf('LOGDATA(DATA_SNAPSHOT,"end")');
 
         return {
+          sanitizeAudioOk,
+          defAudOk,
           audCmd: audCode.includes('LOAD(AUDIO_FILE,"chirp.wav")') && audCode.includes("TEXT:AUDIO_PULSE"),
           audSim: audSample.audio === "chirp.wav",
           audRoundTrip,
@@ -1348,7 +1376,7 @@ try {
         const smpS1T = codeTrig.split("ACTION SAMPLE_S1\n")[1].split("\nCOMPLETE")[0];
         const s1Beg = smpS1T.indexOf('LOGDATA(DATA_SNAPSHOT,"begin")');
         const s1Vib = smpS1T.indexOf('ZCOMMAND("U0 ');
-        const s1Aud = smpS1T.indexOf('LOAD(AUDIO_FILE,"tone")');
+        const s1Aud = smpS1T.indexOf('LOAD(AUDIO_FILE,"tone.wav")');
         const s1Inv = smpS1T.indexOf("INVOKE(STROBE_S1,");
         const s1End = smpS1T.indexOf('LOGDATA(DATA_SNAPSHOT,"end")');
 
@@ -1439,10 +1467,14 @@ try {
           (g) => code.includes(`LIGHTS(${g},ON)`) && code.includes(`LIGHTS(${g},OFF)`)
         );
 
-        // Strobes, stepper levels U0-U3, audio tone/mono, thermostat step + restore
+        // Strobes, stepper levels U0-U3, audio tone.wav/mono.wav, thermostat step + restore & preflight audio warn
         const hasMixedAnd5HzStrobes = code.includes("2_10HZ") && code.includes("5HZ");
         const hasAll4VibLevels = ["U0", "U1", "U2", "U3"].every((u) => code.includes(`ZCOMMAND("${u} `));
-        const hasBothAudio = code.includes('LOAD(AUDIO_FILE,"tone")') && code.includes('LOAD(AUDIO_FILE,"mono")');
+        const hasBothAudio = code.includes('LOAD(AUDIO_FILE,"tone.wav")') && code.includes('LOAD(AUDIO_FILE,"mono.wav")');
+        const rtPf = computePreflightChecks(refreshAll._latestCfg, refreshAll._latestBundle);
+        const preflightAudioWarnOk = rtPf.some(
+          (c) => c.level === "warn" && c.page === "stimulus" && c.title.includes("tone.wav") && c.title.includes("mono.wav")
+        );
         const baseT = parseFloat(document.getElementById("thermostatTemp").value) || 22;
         const warmT = Math.min(40, Number((baseT + 2).toFixed(1)));
         const tempMatches = [...code.matchAll(/SET\(THERMOSTAT,([0-9.]+)\)/g)].map((m) => parseFloat(m[1]));
@@ -1479,9 +1511,9 @@ try {
           simResults[7].topChannels.BLUE === 100 && simResults[7].topChannels.RED === 100 && simResults[7].bottomChannels.WHITE === 35 && // 125.02s mixed strobe
           simResults[8].vibration === "U3" &&                              // 140.2s U3 onset
           simResults[9].vibration === "U0" &&                              // 149.2s U0 onset
-          simResults[10].audio === "tone" &&                               // 152.2s AUDIO tone onset
+          simResults[10].audio === "tone.wav" &&                           // 152.2s AUDIO tone.wav onset
           simResults[11].topChannels.WHITE === 100 &&                      // 155s custom WHITE 100% peak (t=0.25)
-          simResults[12].audio === "mono" &&                               // 158.2s AUDIO mono onset
+          simResults[12].audio === "mono.wav" &&                           // 158.2s AUDIO mono.wav onset
           simResults[13].topChannels.WHITE === 50 && simResults[13].bottomChannels.WHITE === 50; // 164.2s finale
 
         // Differential LED emission verification: RUN_S1 full-state, RUN_S2..SK & STROBE_S* diff-only, & 2-cycle state-machine wraparound!
@@ -1566,6 +1598,7 @@ try {
           hasMixedAnd5HzStrobes,
           hasAll4VibLevels,
           hasBothAudio,
+          preflightAudioWarnOk,
           hasTempStepAndRestore,
           noRunTriggers,
           allTriggersAfterBegin,

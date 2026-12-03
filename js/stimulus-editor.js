@@ -170,21 +170,27 @@ function renderStimParams() {
           </div>
         </div>`;
   } else if (id === "acoustic_startle") {
-    const audioSel = sp.audioFile || "tone";
-    const isCustomAudio = audioSel === "custom";
+    const rawAudioSel = sp.audioFile || "tone.wav";
+    const normAudioSel = rawAudioSel === "custom" ? "custom" : sanitizeAudioAsset(rawAudioSel);
+    const isCustomAudio = normAudioSel === "custom" || !AUDIO_BUILTINS.includes(normAudioSel);
+    const audioSel = isCustomAudio ? "custom" : normAudioSel;
+    const customAudioVal = rawAudioSel === "custom"
+      ? sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav")
+      : (isCustomAudio ? normAudioSel : sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav"));
     box.innerHTML = `
         <div class="form-grid-3">
           <div class="field">
-            <label>Audio Cue (Built-in Sound Card)</label>
+            <label>Audio Cue (.wav in Unit Assets)</label>
             <select data-sp="audioFile" id="acousticAudioSel">
-              <option value="tone" ${audioSel === "tone" ? "selected" : ""}>Built-in Tone ("tone")</option>
-              <option value="mono" ${audioSel === "mono" ? "selected" : ""}>Built-in Mono ("mono")</option>
+              <option value="tone.wav" ${audioSel === "tone.wav" ? "selected" : ""}>Tone ("tone.wav" in Assets)</option>
+              <option value="mono.wav" ${audioSel === "mono.wav" ? "selected" : ""}>Mono ("mono.wav" in Assets)</option>
+              <option value="stereo.wav" ${audioSel === "stereo.wav" ? "selected" : ""}>Stereo ("stereo.wav" in Assets)</option>
               <option value="custom" ${isCustomAudio ? "selected" : ""}>Custom .wav in Assets</option>
             </select>
           </div>
           <div class="field" id="acousticCustomWrap" style="${isCustomAudio ? "" : "display:none;"}">
             <label>Custom Audio Filename (.wav)</label>
-            <input type="text" data-sp="audioCustomFile" value="${sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav")}" autocomplete="off">
+            <input type="text" data-sp="audioCustomFile" value="${customAudioVal}" autocomplete="off">
           </div>
           <div class="field">
             <label>Ambient Chamber Light</label>
@@ -536,7 +542,7 @@ function renderStimParams() {
       const baseT = parseFloat(document.getElementById("thermostatTemp").value) || 22;
       const defaultVal = trackId === "TEMP"
         ? baseT
-        : (trackId === "VIB" ? 2 : (trackId === "AUDIO" ? "tone" : 100));
+        : (trackId === "VIB" ? 2 : (trackId === "AUDIO" ? "tone.wav" : 100));
       const newClip = {
         id: ++_nextClipId,
         track: trackId,
@@ -659,11 +665,12 @@ function renderStimParams() {
               <label for="nleInspAudioSel">Audio Asset</label>
               <div class="nle-insp-audio-row">
                 <select id="nleInspAudioSel">
-                  <option value="tone" ${selMode === "tone" ? "selected" : ""}>Built-in Tone ("tone")</option>
-                  <option value="mono" ${selMode === "mono" ? "selected" : ""}>Built-in Mono ("mono")</option>
-                  <option value="custom" ${selMode === "custom" ? "selected" : ""}>Custom .wav</option>
+                  <option value="tone.wav" ${selMode === "tone.wav" ? "selected" : ""}>Tone ("tone.wav" in Assets)</option>
+                  <option value="mono.wav" ${selMode === "mono.wav" ? "selected" : ""}>Mono ("mono.wav" in Assets)</option>
+                  <option value="stereo.wav" ${selMode === "stereo.wav" ? "selected" : ""}>Stereo ("stereo.wav" in Assets)</option>
+                  <option value="custom" ${selMode === "custom" ? "selected" : ""}>Custom .wav in Assets</option>
                 </select>
-                <input type="text" id="nleInspAudioCustom" value="${isBuiltin ? "stereo.wav" : curFile}" style="${selMode === "custom" ? "" : "display:none;"}" autocomplete="off">
+                <input type="text" id="nleInspAudioCustom" value="${isBuiltin ? "custom.wav" : curFile}" style="${selMode === "custom" ? "" : "display:none;"}" autocomplete="off">
               </div>
             </div>`;
         extraRowHtml = `
@@ -905,11 +912,11 @@ function renderStimParams() {
           if (audSel.value === "custom") {
             if (audCustom) {
               audCustom.style.display = "";
-              sel.val = sanitizeAudioAsset(audCustom.value || "stereo.wav");
+              sel.val = sanitizeAudioAsset(audCustom.value || "custom.wav");
             }
           } else {
             if (audCustom) audCustom.style.display = "none";
-            sel.val = audSel.value;
+            sel.val = sanitizeAudioAsset(audSel.value);
           }
           syncNleDom(false, false);
           flushRefresh();
@@ -1423,10 +1430,10 @@ function renderStimParams() {
           { id: ++_nextClipId, track: "WHITE", startSec: 0,   endSec: 180, val: 35 },
           { id: ++_nextClipId, track: "BLUE",  startSec: 30,  endSec: 50,  val: 100 },
           { id: ++_nextClipId, track: "VIB",   startSec: 60,  endSec: 65,  val: 2 },
-          { id: ++_nextClipId, track: "AUDIO", startSec: 100, endSec: 105, val: "tone" },
+          { id: ++_nextClipId, track: "AUDIO", startSec: 100, endSec: 105, val: "tone.wav" },
           { id: ++_nextClipId, track: "RED",   startSec: 130, endSec: 150, val: 100 },
           { id: ++_nextClipId, track: "VIB",   startSec: 130, endSec: 135, val: 0 },
-          { id: ++_nextClipId, track: "AUDIO", startSec: 130, endSec: 135, val: "mono" }
+          { id: ++_nextClipId, track: "AUDIO", startSec: 130, endSec: 135, val: "mono.wav" }
         ];
       } else if (pType === "dawn_dusk") {
         state.showUnderTracks = false;
@@ -1508,7 +1515,7 @@ function renderStimParams() {
           { id: ++_nextClipId, track: "VIB",     startSec: 143, endSec: 146, val: 2 },
           { id: ++_nextClipId, track: "VIB",     startSec: 146, endSec: 149, val: 1 },
           { id: ++_nextClipId, track: "VIB",     startSec: 149, endSec: 152, val: 0 },
-          // 152-164s: Custom keyframe WHITE envelope + both AUDIO modes ("tone" & "mono")
+          // 152-164s: Custom keyframe WHITE envelope + both AUDIO modes ("tone.wav" & "mono.wav")
           {
             id: ++_nextClipId, track: "WHITE", startSec: 152, endSec: 164, val: 0, endVal: 0,
             curve: "custom", rampSteps: 6,
@@ -1520,13 +1527,13 @@ function renderStimParams() {
               { t: 1,    y: 0 }
             ]
           },
-          { id: ++_nextClipId, track: "AUDIO",   startSec: 152, endSec: 158, val: "tone" },
-          { id: ++_nextClipId, track: "AUDIO",   startSec: 158, endSec: 164, val: "mono" },
-          // 164-180s: Combined finale (WHITE 50% + U_WHITE 50% + repeating VIB U1 q4s + repeating AUDIO tone q8s)
+          { id: ++_nextClipId, track: "AUDIO",   startSec: 152, endSec: 158, val: "tone.wav" },
+          { id: ++_nextClipId, track: "AUDIO",   startSec: 158, endSec: 164, val: "mono.wav" },
+          // 164-180s: Combined finale (WHITE 50% + U_WHITE 50% + repeating VIB U1 q4s + repeating AUDIO tone.wav q8s)
           { id: ++_nextClipId, track: "WHITE",   startSec: 164, endSec: 180, val: 50 },
           { id: ++_nextClipId, track: "U_WHITE", startSec: 164, endSec: 180, val: 50 },
           { id: ++_nextClipId, track: "VIB",     startSec: 164, endSec: 180, val: 1, repeatSec: 4 },
-          { id: ++_nextClipId, track: "AUDIO",   startSec: 164, endSec: 180, val: "tone", repeatSec: 8 },
+          { id: ++_nextClipId, track: "AUDIO",   startSec: 164, endSec: 180, val: "tone.wav", repeatSec: 8 },
           // Continuous thermostat profile: baseline -> +2 C step -> restore baseline
           { id: ++_nextClipId, track: "TEMP",    startSec: 0,   endSec: 90,  val: baseT },
           { id: ++_nextClipId, track: "TEMP",    startSec: 90,  endSec: 160, val: warmT },
@@ -1613,7 +1620,7 @@ function renderStimParams() {
             if (!draftClip) {
               const draftVal = trackId === "TEMP"
                 ? baseT
-                : (trackId === "VIB" ? 2 : (trackId === "AUDIO" ? "tone" : 100));
+                : (trackId === "VIB" ? 2 : (trackId === "AUDIO" ? "tone.wav" : 100));
               draftClip = {
                 id: ++_nextClipId,
                 track: trackId,

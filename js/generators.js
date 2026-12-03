@@ -51,7 +51,7 @@ function buildAssayDataSlug(cfg) {
     detail = `vibration_${pulses}x_${vib}`;
   } else if (cfg.stimId === "acoustic_startle") {
     const pulses = Math.max(1, parseInt(sp.numPulses, 10) || 5);
-    const rawAud = sp.audioFile === "custom" ? sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav") : sanitizeAudioAsset(sp.audioFile || "tone");
+    const rawAud = sp.audioFile === "custom" ? sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav") : sanitizeAudioAsset(sp.audioFile || "tone.wav");
     const audSlug = sanitizeSlug(rawAud.replace(/\.wav$/i, ""), 12) || "tone";
     detail = `acoustic_${pulses}x_${audSlug}`;
   } else if (cfg.stimId === "ppi") {
@@ -1600,7 +1600,7 @@ function generateStep4(cfg) {
     const itiBins = Math.max(1, Math.round(itiSec / bin));
     const audioAsset = sp.audioFile === "custom"
       ? sanitizeAudioAsset(sp.audioCustomFile || "stereo.wav")
-      : sanitizeAudioAsset(sp.audioFile || "tone");
+      : sanitizeAudioAsset(sp.audioFile || "tone.wav");
     const ambientAction = sp.audioAmbient === "LIGHT" ? "LIGHTS_ON" : "LIGHTS_OFF";
 
     topDefines.push(

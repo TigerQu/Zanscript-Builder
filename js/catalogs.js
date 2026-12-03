@@ -214,7 +214,7 @@ const VIB_STEP_MODES = [
   { level: 3, code: "U3", label: "U3 · Gentle (Eighth Step)", short: "U3" }
 ];
 
-const AUDIO_BUILTINS = ["tone", "mono"];
+const AUDIO_BUILTINS = ["tone.wav", "mono.wav", "stereo.wav"];
 
 function clampVibLevel(raw) {
   if (typeof raw === "string") {
@@ -235,7 +235,12 @@ function sanitizeAudioAsset(raw) {
     .replace(/[^A-Za-z0-9_.-]+/g, "")
     .replace(/^\.+/, "")
     .slice(0, 32);
-  return cleaned || "tone";
+  if (!cleaned) return "tone.wav";
+  const lower = cleaned.toLowerCase();
+  if (lower === "tone") return "tone.wav";
+  if (lower === "mono") return "mono.wav";
+  if (lower === "stereo") return "stereo.wav";
+  return cleaned;
 }
 
 function getZoneAssetName(plate, zoneMode) {
