@@ -6,30 +6,51 @@
 // 7. Syntax Highlighting (Read-only Preview)
 // ---------------------------------------------------------------------------
 function highlightZanscript(code) {
-  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const esc = s => s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+  const keywords = new Set([
+    "ACTION", "COMPLETE", "DEFINE", "IF", "ELSEIF", "ELSE",
+    "ENDIF", "WHILE", "ENDWHILE", "INCLUDE"
+  ]);
+
+  const commands = new Set([
+    "INVOKE", "SET", "WAIT", "LOAD", "AUTOREFERENCE", "LOGCREATE",
+    "LOGAPPEND", "LOGRUN", "LOGDATA", "LOGFILE", "VIDEO", "VIDEOSKIP",
+    "VIDEOSTOP", "PICTURE", "ZCOMMAND", "LIGHTS", "Calibration",
+    "ResetDrawing", "ClearDrawing", "ShapeType", "ShapeAngle",
+    "ShapeDraw", "SaveDrawing", "TargetMarker"
+  ]);
+
+  const tokens = /"[^"]*(?:"|$)|#.*|@\w+|\b[A-Za-z_]\w*\b/g;
+
   return code.split("\n").map(line => {
-    let commentPos = -1;
-    let inStr = false;
-    for (let i = 0; i < line.length; i++) {
-      if (line[i] === '"') inStr = !inStr;
-      else if (line[i] === "#" && !inStr) {
-        commentPos = i;
-        break;
-      }
-    }
-    const codePart = commentPos >= 0 ? line.slice(0, commentPos) : line;
-    const commentPart = commentPos >= 0 ? line.slice(commentPos) : "";
+    let html = "";
+    let cursor = 0;
 
-    let html = esc(codePart)
-      .replace(/"([^"]*)"/g, '<span class="zs-str">"$1"</span>')
-      .replace(/\b(ACTION|COMPLETE|DEFINE|IF|ELSEIF|ELSE|ENDIF|WHILE|ENDWHILE|INCLUDE)\b/g, '<span class="zs-kw">$1</span>')
-      .replace(/\b(INVOKE|SET|WAIT|LOAD|AUTOREFERENCE|LOGCREATE|LOGAPPEND|LOGRUN|LOGDATA|LOGFILE|VIDEO|VIDEOSKIP|VIDEOSTOP|PICTURE|ZCOMMAND|LIGHTS|Calibration|ResetDrawing|ClearDrawing|ShapeType|ShapeAngle|ShapeDraw|SaveDrawing|TargetMarker)\b/g, '<span class="zs-cmd">$1</span>')
-      .replace(/(@\w+)/g, '<span class="zs-var">$1</span>');
+    for (const match of line.matchAll(tokens)) {
+      const token = match[0];
 
-    if (commentPart) {
-      html += '<span class="zs-comment">' + esc(commentPart) + "</span>";
+      // Preserve spaces, punctuation, and other text before this token.
+      html += esc(line.slice(cursor, match.index));
+
+      let className = "";
+      if (token.startsWith('"')) className = "zs-str";
+      else if (token.startsWith("#")) className = "zs-comment";
+      else if (token.startsWith("@")) className = "zs-var";
+      else if (keywords.has(token)) className = "zs-kw";
+      else if (commands.has(token)) className = "zs-cmd";
+
+      html += className
+        ? `<span class="${className}">${esc(token)}</span>`
+        : esc(token);
+
+      cursor = match.index + token.length;
     }
-    return html;
+
+    return html + esc(line.slice(cursor));
   }).join("\n");
 }
 
