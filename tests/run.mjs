@@ -2393,6 +2393,83 @@ try {
       await page.close();
     }
 
+    // 6t. Syntax highlighter (highlightZanscript): single-pass string/comment isolation, HTML escaping & unclosed quote resilience (PR #6)
+    {
+      const { page, errors } = await openFreshPage("#export");
+      const hlCheck = await page.evaluate(() => {
+        const hl = window.highlightZanscript;
+        const allowedClasses = new Set(["zs-kw", "zs-cmd", "zs-var", "zs-str", "zs-comment"]);
+        const parseSpans = (src) => {
+          const html = hl(src);
+          const el = document.createElement("code");
+          el.innerHTML = html;
+          const allEls = [...el.querySelectorAll("*")];
+          const spans = [...el.querySelectorAll("span")];
+          const lossless = el.textContent === src;
+          const onlyValidSpans = allEls.every((n) => n.tagName === "SPAN" && allowedClasses.has(n.className));
+          const noNestedInStrOrComment = spans
+            .filter((s) => s.className === "zs-str" || s.className === "zs-comment")
+            .every((s) => s.children.length === 0);
+          return { html, lossless, onlyValidSpans, noNestedInStrOrComment, el, spans };
+        };
+
+        // 1. Quoted strings containing keywords, commands, variables, and '#' -> single flat zs-str with zero nested spans
+        const s1 = 'LOGAPPEND("TEXT:ARENA|TEXT:ACTION|TEXT:ZONE")';
+        const r1 = parseSpans(s1);
+        const q1Ok = r1.lossless && r1.onlyValidSpans && r1.noNestedInStrOrComment &&
+          r1.html === '<span class="zs-cmd">LOGAPPEND</span>(<span class="zs-str">"TEXT:ARENA|TEXT:ACTION|TEXT:ZONE"</span>)';
+
+        const s2 = 'LOAD(OVERLAY_TEXT,"1,1:DAY @100 WAIT #1  ")';
+        const r2 = parseSpans(s2);
+        const q2Ok = r2.lossless && r2.onlyValidSpans && r2.noNestedInStrOrComment &&
+          r2.html === '<span class="zs-cmd">LOAD</span>(OVERLAY_TEXT,<span class="zs-str">"1,1:DAY @100 WAIT #1  "</span>)';
+
+        const s3 = 'LOGFILE(0,"SET_WAIT_@sample")';
+        const r3 = parseSpans(s3);
+        const q3Ok = r3.lossless && r3.onlyValidSpans && r3.noNestedInStrOrComment &&
+          r3.html === '<span class="zs-cmd">LOGFILE</span>(0,<span class="zs-str">"SET_WAIT_@sample"</span>)';
+
+        // 2. Code outside strings & trailing comments still highlight properly
+        const s4 = [
+          "ACTION MAIN",
+          "WAIT(TIME_BIN)",
+          "@ROW_COUNTER = @ROW_COUNTER + 1",
+          "WAIT(1) # comment with ACTION WAIT @var"
+        ].join("\n");
+        const r4 = parseSpans(s4);
+        const lines4 = r4.html.split("\n");
+        const outsideOk = r4.lossless && r4.onlyValidSpans && r4.noNestedInStrOrComment &&
+          lines4[0] === '<span class="zs-kw">ACTION</span> MAIN' &&
+          lines4[1] === '<span class="zs-cmd">WAIT</span>(TIME_BIN)' &&
+          lines4[2] === '<span class="zs-var">@ROW_COUNTER</span> = <span class="zs-var">@ROW_COUNTER</span> + 1' &&
+          lines4[3] === '<span class="zs-cmd">WAIT</span>(1) <span class="zs-comment"># comment with ACTION WAIT @var</span>';
+
+        // 3. HTML special chars (&, <, >) inside and outside strings/comments escaped safely with zero tag injection
+        const s5 = 'WHILE @X < 10 # a & b > c\nLOGFILE(0,"a<b>&c")';
+        const r5 = parseSpans(s5);
+        const lines5 = r5.html.split("\n");
+        const escapeOk = r5.lossless && r5.onlyValidSpans && r5.noNestedInStrOrComment &&
+          r5.el.querySelectorAll("b").length === 0 &&
+          lines5[0] === '<span class="zs-kw">WHILE</span> <span class="zs-var">@X</span> &lt; 10 <span class="zs-comment"># a &amp; b &gt; c</span>' &&
+          lines5[1] === '<span class="zs-cmd">LOGFILE</span>(0,<span class="zs-str">"a&lt;b&gt;&amp;c"</span>)';
+
+        // 4. Unclosed quote at EOL highlights to EOL as zs-str without breaking subsequent lines
+        const s6 = 'LOGFILE(0,"unclosed WAIT #x\nACTION MAIN\nWAIT(5)';
+        const r6 = parseSpans(s6);
+        const lines6 = r6.html.split("\n");
+        const unclosedOk = r6.lossless && r6.onlyValidSpans && r6.noNestedInStrOrComment &&
+          lines6[0] === '<span class="zs-cmd">LOGFILE</span>(0,<span class="zs-str">"unclosed WAIT #x</span>' &&
+          lines6[1] === '<span class="zs-kw">ACTION</span> MAIN' &&
+          lines6[2] === '<span class="zs-cmd">WAIT</span>(5)';
+
+        return { q1Ok, q2Ok, q3Ok, outsideOk, escapeOk, unclosedOk };
+      });
+      const ok = errors.length === 0 && Object.values(hlCheck).every(Boolean);
+      report(ok, "highlightZanscript isolates quoted strings/comments without nested spans, escapes HTML entities & survives unclosed quotes",
+        ok ? "" : JSON.stringify({ errors, hlCheck }));
+      await page.close();
+    }
+
     // ---------------------------------------------------------------- 7. CSV Analyzer companion page
     const analyzerUrl = pathToFileURL(path.join(root, "zantiks_csv_analyzer.html")).href;
 
