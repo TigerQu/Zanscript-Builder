@@ -917,17 +917,89 @@
       };
     }
 
-    // Scan forward for real Zantiks header row
+    // Lightweight single pass over rawRows:
+    //  1) Detect Zantiks daily combined multi-run / multi-stream archives (e.g. 20261203.csv)
+    //     that concatenate multiple Execution start runs or interleave header streams.
+    //  2) Record the first valid header row (headerRowIdx / detected).
+    const HEADER_COL0_TOKENS = new Set(["RUNTIME", "TIME", "TIME_S", "SECONDS", "TIME_BIN"]);
+    const headerKinds = new Set();
+    let headerCount = 0;
+    let execStartCount = 0;
     let headerRowIdx = -1;
     let detected = null;
-    const scanLimit = Math.min(rawRows.length, 60);
-    for (let i = 0; i < scanLimit; i++) {
-      const cand = classifyHeaderCandidate(rawRows[i]);
-      if (cand) {
-        headerRowIdx = i;
-        detected = cand;
-        break;
+
+    for (let i = 0; i < rawRows.length; i++) {
+      const row = rawRows[i];
+      if (!row || row.length === 0) continue;
+      const col0Up = String(row[0] || "").trim().toUpperCase();
+      if (HEADER_COL0_TOKENS.has(col0Up)) {
+        const cand = classifyHeaderCandidate(row);
+        if (cand) {
+          headerCount++;
+          headerKinds.add(cand.kind);
+          if (headerRowIdx < 0) {
+            headerRowIdx = i;
+            detected = cand;
+          }
+        }
+      } else {
+        const col1Up = String(row[1] || "").trim().toUpperCase();
+        if (col1Up === "INFO" && String(row[3] || "").includes("Execution start")) {
+          execStartCount++;
+        }
       }
+    }
+
+    // Fallback scan of the first 60 rows if no header matched via col 0
+    if (headerRowIdx < 0) {
+      const scanLimit = Math.min(rawRows.length, 60);
+      for (let i = 0; i < scanLimit; i++) {
+        const cand = classifyHeaderCandidate(rawRows[i]);
+        if (cand) {
+          headerRowIdx = i;
+          detected = cand;
+          headerCount++;
+          headerKinds.add(cand.kind);
+          break;
+        }
+      }
+    }
+
+    if (headerKinds.size >= 2 || headerCount >= 2 || execStartCount >= 2) {
+      const streamCount = execStartCount || headerCount;
+      return {
+        kind: "daily_archive",
+        filename: fname,
+        headers: detected ? detected.headers : [],
+        preHeaderLines: [],
+        systemMeta: {},
+        rowCount: 0,
+        wells: [],
+        maxZone: 0,
+        zones: [],
+        hasDist: false,
+        hasMsd: false,
+        hasZones: false,
+        hasZoneDist: false,
+        hasZoneCount: false,
+        hasZoneTime: false,
+        hasTemp: false,
+        hasPhase: false,
+        hasTrial: false,
+        hasDay: false,
+        binDurationSec: 1,
+        startRuntimeSec: 0,
+        durationSec: 0,
+        inferredLayout: inferLayoutFromWells([], 0),
+        rows: [],
+        events: [],
+        qc: {},
+        qcSummary: { totalWells: 0, okCount: 0, emptyWells: [], spikeWells: [], flaggedWells: [] },
+        tempSeries: { hasTemp: false, min: null, max: null, mean: null, std: null, points: [] },
+        warnings: [
+          `${fname} is a Zantiks daily combined log archive (${streamCount} runs / interleaved streams). Upload the per-run summary CSV (*-qu_*.csv) and optional _XY / _ZCHANGE files instead.`
+        ]
+      };
     }
 
     if (headerRowIdx < 0 || !detected) {
@@ -988,6 +1060,9 @@
       for (let r = headerRowIdx + 1; r < rawRows.length; r++) {
         const cols = rawRows[r];
         if (!cols || cols.every(c => String(c || "").trim() === "")) continue;
+        const col1Up = String(cols[1] || "").trim().toUpperCase();
+        if (col1Up === "INFO" || col1Up === "ERROR" || col1Up === "WARNING") continue;
+        if (headers.length <= 8 && trimTrailingEmptyCells(cols).length > headers.length + 4) continue;
         const time = idxTime >= 0 ? parseTimeSeconds(cols[idxTime]) : NaN;
         const arena = idxArena >= 0 ? normalizeArenaId(cols[idxArena]) : "";
         const zone = idxZone >= 0 ? normalizeZoneNum(cols[idxZone]) : null;

@@ -3165,6 +3165,107 @@ try {
         };
       });
 
+      // 4) Zantiks daily combined archive (YYYYMMDD.csv) detection, zchange defense-in-depth & UI skip warning
+      const multiStreamArchiveCsv = [
+        "0.000,INFO,0,Service '04_qu_24w' : Execution start",
+        "TIME,,,ARENA,ACTION,ZONE",
+        "1.000,INFO,0,Autoreference complete",
+        "RUNTIME,X_A1,Y_A1,X_A2,Y_A2",
+        "0.033,10.1,10.2,20.1,10.2",
+        "RUNTIME,UNIT_ID,TEMP_C,PHASE,TIME_BIN,DIST_A1,DIST_A2",
+        "1.000,3B924F,22.8,S1_DARK,1,12.5,14.2"
+      ].join("\n") + "\n";
+
+      const multiRunArchiveCsv = [
+        "0.000,INFO,0,Service '04_qu_24w' : Execution start",
+        "TIME,,,ARENA,ACTION,ZONE",
+        "10.000,INFO,0,Service '04_qu_24w' : Execution complete",
+        "15.000,INFO,0,Service '04_qu_24w' : Execution start",
+        "16.000,INFO,0,Service '04_qu_24w' : Execution complete"
+      ].join("\n") + "\n";
+
+      const singleRunEmptyZcCsv = [
+        "0.000,INFO,0,Service '04_qu_24w' : Execution start",
+        "TIME,,,ARENA,ACTION,ZONE",
+        "1.000,INFO,0,A1,ENTER,1",
+        "2.000,ERROR,0,A1,ENTER,2",
+        "3.000,22.0,LIGHT,A1,ENTER,3,extra1,extra2,extra3,extra4,extra5,extra6"
+      ].join("\n") + "\n";
+
+      const singleRunValidZcCsv = [
+        "TIME,,,ARENA,ACTION,ZONE",
+        "1.0,,,A1,ENTER,1,,,",
+        "2.0,,,A1,ENTER,2,,,"
+      ].join("\n") + "\n";
+
+      const singleRunSumCsv = [
+        "RUNTIME,UNIT_ID,TEMP_C,PHASE,TIME_BIN,DIST_A1,DIST_A2",
+        "1.0,3B924F,22.8,S1_DARK,1,12.5,14.2",
+        "2.0,3B924F,22.8,S1_DARK,2,11.8,13.6"
+      ].join("\n") + "\n";
+
+      const singleRunXyCsv = [
+        "RUNTIME,X_A1,Y_A1,X_A2,Y_A2",
+        "0.033,10.1,10.2,20.1,10.2",
+        "0.066,10.3,10.4,20.2,10.5"
+      ].join("\n") + "\n";
+
+      const archiveParserCheck = await page.evaluate(({ multiStreamArchiveCsv, multiRunArchiveCsv, singleRunEmptyZcCsv, singleRunValidZcCsv, singleRunSumCsv, singleRunXyCsv }) => {
+        const core = window.ZANTIKS_ANALYZER_CORE;
+        const ms = core.parseZantiksCsv(multiStreamArchiveCsv, "20261203.csv");
+        const mr = core.parseZantiksCsv(multiRunArchiveCsv, "20261203_runs.csv");
+        const zcEmpty = core.parseZantiksCsv(singleRunEmptyZcCsv, "04_qu_24w-20261203T214119.csv");
+        const zcValid = core.parseZantiksCsv(singleRunValidZcCsv, "04_qu_24w_ZCHANGE.csv");
+        const sum = core.parseZantiksCsv(singleRunSumCsv, "04_qu_24w-20261203T214119-qu_run.csv");
+        const xy = core.parseZantiksCsv(singleRunXyCsv, "04_qu_24w-20261203T214119-qu_run_XY.csv");
+        return {
+          multiStreamArchiveOk: ms.kind === "daily_archive" && ms.events.length === 0 && ms.rows.length === 0 &&
+            Array.isArray(ms.warnings) && ms.warnings.some((w) => /daily combined log archive/i.test(w)),
+          multiRunArchiveOk: mr.kind === "daily_archive" && mr.events.length === 0 &&
+            Array.isArray(mr.warnings) && mr.warnings.some((w) => /2 runs/i.test(w)),
+          singleEmptyZcOk: zcEmpty.kind === "zchange" && zcEmpty.events.length === 0,
+          singleValidZcOk: zcValid.kind === "zchange" && zcValid.events.length === 2,
+          singleSumOk: sum.kind === "summary" && sum.rowCount === 2,
+          singleXyOk: xy.kind === "xy" && xy.rowCount === 2
+        };
+      }, { multiStreamArchiveCsv, multiRunArchiveCsv, singleRunEmptyZcCsv, singleRunValidZcCsv, singleRunSumCsv, singleRunXyCsv });
+
+      // Drop valid Summary CSV + daily archive 20261203.csv together -> Summary loads cleanly, zchangeParsed=null, toast warns "Skipped 20261203.csv"
+      await page.click('#analyzerStepper [data-goto="data"]');
+      await page.click("#clearAllBtn");
+      await page.setInputFiles("#analyzerFileInput", [
+        { name: "04_qu_24w-20261203T214119-qu_run.csv", mimeType: "text/csv", buffer: Buffer.from(singleRunSumCsv, "utf8") },
+        { name: "20261203.csv", mimeType: "text/csv", buffer: Buffer.from(multiStreamArchiveCsv, "utf8") }
+      ]);
+      await page.waitForFunction(() => window.ZANTIKS_ANALYZER_UI.getState().summaryParsed?.filename === "04_qu_24w-20261203T214119-qu_run.csv");
+      const archiveWithSummaryCheck = await page.evaluate(() => {
+        const st = window.ZANTIKS_ANALYZER_UI.getState();
+        const toastTxt = document.getElementById("toast")?.textContent || "";
+        return {
+          runLoaded: st.runs.length === 1 && st.summaryParsed?.rowCount === 2,
+          noBogusZchange: st.runs[0]?.zchangeParsed === null && st.pendingZchange === null,
+          toastCombinedWarn: toastTxt.includes("Loaded:") && toastTxt.includes("Warning:") && toastTxt.includes("Skipped 20261203.csv")
+        };
+      });
+
+      // Drop 20261203.csv alone -> no runs, pendingZchange stays null, toast shows "Skipped 20261203.csv"
+      await page.click("#clearAllBtn");
+      await page.setInputFiles("#analyzerFileInput", {
+        name: "20261203.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(multiStreamArchiveCsv, "utf8")
+      });
+      await page.waitForFunction(() => (document.getElementById("toast")?.textContent || "").includes("Skipped 20261203.csv"));
+      const archiveAloneCheck = await page.evaluate(() => {
+        const st = window.ZANTIKS_ANALYZER_UI.getState();
+        const toastTxt = document.getElementById("toast")?.textContent || "";
+        return {
+          noRuns: st.runs.length === 0,
+          noPendingZchange: st.pendingZchange === null,
+          toastWarnOnly: toastTxt.includes("Warning:") && toastTxt.includes("Skipped 20261203.csv")
+        };
+      });
+
       const ok =
         errors.length === 0 &&
         petriRes.kind === "summary" &&
@@ -3189,9 +3290,12 @@ try {
         mazeRes.zchangeKind === "zchange" &&
         mazeRes.a1Sab === 100 &&
         mazeRes.a2Sab === 0 &&
-        mazeRes.matCells === 16;
-      report(ok, "Analyzer parses BOM/CRLF/pre-header/trailing-comma Petri CSV, 96-well wide CSV, and 4-zone maze + sparse _ZCHANGE CSV",
-        ok ? "" : JSON.stringify({ errors, petriRes, wide96Res, mazeRes }));
+        mazeRes.matCells === 16 &&
+        Object.values(archiveParserCheck).every(Boolean) &&
+        Object.values(archiveWithSummaryCheck).every(Boolean) &&
+        Object.values(archiveAloneCheck).every(Boolean);
+      report(ok, "Analyzer parses BOM/CRLF/pre-header/trailing-comma Petri CSV, 96-well wide CSV, 4-zone maze + _ZCHANGE & guards daily combined archives",
+        ok ? "" : JSON.stringify({ errors, petriRes, wide96Res, mazeRes, archiveParserCheck, archiveWithSummaryCheck, archiveAloneCheck }));
       await page.close();
     }
 

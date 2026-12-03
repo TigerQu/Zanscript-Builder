@@ -1059,6 +1059,7 @@
     const summaries = [];
     const companions = [];
     const plateMaps = [];
+    const warnings = [];
 
     for (const file of files) {
       const name = file.name || "file";
@@ -1075,7 +1076,7 @@
           } else {
             const ctx = core.parseExperimentContext(obj);
             if (ctx && ctx.valid) companions.push({ kind: "context", name, data: ctx });
-            else toast(`Unrecognized JSON format in ${name}`);
+            else warnings.push(`Unrecognized JSON format in ${name}`);
           }
         } else {
           const text = await file.text();
@@ -1086,12 +1087,14 @@
             companions.push({ kind: "zchange", name, data: parsed });
           } else if (parsed.kind === "xy") {
             companions.push({ kind: "xy", name, data: parsed });
+          } else if (parsed.kind === "daily_archive") {
+            warnings.push(`Skipped ${name} (Zantiks daily combined archive — use per-run summary CSVs instead)`);
           } else {
-            toast(`Could not parse ${name}: missing Zantiks RUNTIME/TIME & metric columns.`);
+            warnings.push(`Could not parse ${name}: missing Zantiks RUNTIME/TIME & metric columns`);
           }
         }
       } catch (err) {
-        toast(`Failed to load ${name}: ${(err && err.message) || "Invalid file"}`);
+        warnings.push(`Failed to load ${name}: ${(err && err.message) || "Invalid file"}`);
       }
     }
 
@@ -1183,7 +1186,6 @@
       loadedAny = true;
     }
 
-    const warnings = [];
     for (const comp of companions) {
       const match = matchCompanionToRun(comp.name, comp.kind);
       const targetRun = match.run;
