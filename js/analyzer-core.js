@@ -1044,6 +1044,16 @@
     const headers = detected.headers;
     const upper = detected.upper;
 
+    const isZantiksStatusRow = (cols) => {
+      const c1 = String((cols && cols[1]) || "").trim().toUpperCase();
+      return c1 === "INFO" || c1 === "ERROR" || c1 === "WARNING";
+    };
+    const recordZantiksStatusError = (cols) => {
+      if (String((cols && cols[1]) || "").trim().toUpperCase() !== "ERROR") return;
+      const detail = (cols || []).slice(2).map(s => String(s || "").trim()).filter(Boolean).join(" — ");
+      warnings.push(`Zantiks runtime error at ${String((cols && cols[0]) || "").trim()}s: ${detail}`);
+    };
+
     // -------------------------------------------------------------------------
     // Branch A: _ZCHANGE Event CSV
     // -------------------------------------------------------------------------
@@ -1060,8 +1070,10 @@
       for (let r = headerRowIdx + 1; r < rawRows.length; r++) {
         const cols = rawRows[r];
         if (!cols || cols.every(c => String(c || "").trim() === "")) continue;
-        const col1Up = String(cols[1] || "").trim().toUpperCase();
-        if (col1Up === "INFO" || col1Up === "ERROR" || col1Up === "WARNING") continue;
+        if (isZantiksStatusRow(cols)) {
+          recordZantiksStatusError(cols);
+          continue;
+        }
         if (headers.length <= 8 && trimTrailingEmptyCells(cols).length > headers.length + 4) continue;
         const time = idxTime >= 0 ? parseTimeSeconds(cols[idxTime]) : NaN;
         const arena = idxArena >= 0 ? normalizeArenaId(cols[idxArena]) : "";
@@ -1145,6 +1157,10 @@
       for (let r = headerRowIdx + 1; r < rawRows.length; r++) {
         const cols = rawRows[r];
         if (!cols || cols.every(c => String(c || "").trim() === "")) continue;
+        if (isZantiksStatusRow(cols)) {
+          recordZantiksStatusError(cols);
+          continue;
+        }
         const runtime = idxTime >= 0 ? parseTimeSeconds(cols[idxTime]) : rows.length;
         if (!Number.isFinite(runtime)) continue;
         if (firstTime === null) firstTime = runtime;
@@ -1277,6 +1293,10 @@
     for (let r = headerRowIdx + 1; r < rawRows.length; r++) {
       const cols = rawRows[r];
       if (!cols || cols.every(c => String(c || "").trim() === "")) continue;
+      if (isZantiksStatusRow(cols)) {
+        recordZantiksStatusError(cols);
+        continue;
+      }
 
       const rawRuntime = metaIdx.runtime >= 0 ? parseTimeSeconds(cols[metaIdx.runtime]) : NaN;
       const timeBin = metaIdx.timeBin >= 0 ? parseNumeric(cols[metaIdx.timeBin]) : null;
@@ -1339,7 +1359,7 @@
         }
       }
 
-      if (!Number.isFinite(rawRuntime) && !hasAnyMetricVal) continue;
+      if (!hasAnyMetricVal) continue;
 
       const runtime = Number.isFinite(rawRuntime)
         ? rawRuntime

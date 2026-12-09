@@ -5598,10 +5598,10 @@ try {
         };
       });
 
-      // 3B: 3-trial startle CSV with missing Trial 1 values -> Habituation SVG curve paths start with "M" (NEVER "L")
+      // 3B: 3-trial startle CSV with Group 1 (A1..A3) missing on Trial 1 while Group 2 (B1..B3) is valid -> Habituation SVG curve paths start with "M" (NEVER "L")
       const habitMissingT1Csv = [
         "RUNTIME,TEMP_C,TRIAL,PHASE,TIME_BIN,DIST_A1,DIST_A2,DIST_A3,DIST_B1,DIST_B2,DIST_B3",
-        "1,22.0,1,STARTLE,1,,,,,,",
+        "1,22.0,1,STARTLE,1,,,,18.0,19.0,20.0",
         "2,22.0,1,ITI,2,9.0,10.0,11.0,8.0,8.5,9.0",
         "3,22.0,2,STARTLE,3,24.0,25.0,26.0,18.0,19.0,20.0",
         "4,22.0,2,ITI,4,8.0,9.0,10.0,7.0,7.5,8.0",
@@ -5620,12 +5620,16 @@ try {
       await page.click('#chartTabsBar [data-chart-tab="timeseries"]');
       await page.selectOption("#tsTraceViewSel", "habituation");
       const habitSvgCheck = await page.evaluate(() => {
+        const st = window.ZANTIKS_ANALYZER_UI.getState();
+        const habByG = st.analysis?.periStimulus?.habituationByGroup || {};
+        const hasMissingT1Group = Object.values(habByG).some((g) => g?.trialSeries?.[0]?.mean === null);
         const paths = [...document.querySelectorAll("#tsChartSvg path[d]")].map((el) => ({
           d: (el.getAttribute("d") || "").trim(),
           fill: el.getAttribute("fill")
         }));
         const curvePaths = paths.filter((p) => p.fill === "none" && p.d.length > 0);
         return {
+          hasMissingT1Group,
           totalPaths: paths.length,
           curveCount: curvePaths.length,
           allStartWithM: paths.length > 0 && paths.every((p) => /^M\b/i.test(p.d)),
@@ -5751,6 +5755,110 @@ try {
         };
       });
 
+      // 6. Stream-0 Info/ERROR status-row stripping (Summary & _XY) + Zantiks service-name ±15s near-timestamp companion matching
+      const stream0FooterCsv = [
+        '0.000,"Info","2026-12-09 23:23:03","Service \'04_qu_12w\' : Execution start"',
+        "RUNTIME,UNIT_ID,TEMP_C,PHASE,TRIAL,TIME_BIN,DIST_A1,DIST_A2,DIST_A3,DIST_B1,DIST_B2,DIST_B3",
+        "1.0,3B924F,22.1,BASELINE,0,1,12.0,13.0,11.5,14.0,15.0,13.5",
+        "2.0,3B924F,22.1,BASELINE,0,2,11.8,12.5,11.2,13.8,14.6,13.2",
+        "3.0,3B924F,22.1,VIBRATION,1,3,26.0,27.5,25.0,28.0,29.5,27.0",
+        "4.0,3B924F,22.1,ITI,1,4,10.5,11.0,10.2,12.0,12.5,11.8",
+        "5.0,3B924F,22.1,VIBRATION,2,5,22.0,23.5,21.5,24.0,25.0,23.0",
+        "6.0,3B924F,22.1,ITI,2,6,10.0,10.5,9.8,11.2,11.8,11.0",
+        '131.779,"Info","2026-12-09 23:25:15","Service \'04_qu_12w\' : Execution end (normal)"'
+      ].join("\n") + "\n";
+
+      const stream0ErrCsv = [
+        "RUNTIME,UNIT_ID,TEMP_C,PHASE,TIME_BIN,DIST_A1,DIST_A2",
+        "1.0,3B924F,22.1,BASELINE,1,12.0,13.0",
+        '12.500,"ERROR","2026-12-09 23:23:15","Unable to load audio file"',
+        "2.0,3B924F,22.1,VIBRATION,2,25.0,26.0"
+      ].join("\n") + "\n";
+
+      const xyWithFooterCsv = [
+        "RUNTIME,X_A1,Y_A1,X_A2,Y_A2",
+        "0.033,10.0,10.0,20.0,10.0",
+        "0.066,10.4,10.2,20.3,10.1",
+        "0.100,10.9,10.5,20.7,10.4",
+        '131.779,"Info","2026-12-09 23:25:15","Service \'04_qu_12w\' : Execution end (normal)"'
+      ].join("\n") + "\n";
+
+      const statusStripCheck = await page.evaluate(({ stream0FooterCsv, stream0ErrCsv, xyWithFooterCsv }) => {
+        const core = window.ZANTIKS_ANALYZER_CORE;
+        const sumClean = core.parseZantiksCsv(stream0FooterCsv, "04_qu_12w-20261209T232303.csv");
+        const sumErr = core.parseZantiksCsv(stream0ErrCsv, "04_qu_12w_err.csv");
+        const xyClean = core.parseZantiksCsv(xyWithFooterCsv, "04_qu_12w-20261209T232304-qu_vibration_5x_u0_12w_XY.csv");
+        return {
+          sumFooterStripped: sumClean.kind === "summary" && sumClean.rowCount === 6 && sumClean.warnings.length === 0,
+          sumErrLoggedAndStripped: sumErr.kind === "summary" && sumErr.rowCount === 2 &&
+            sumErr.warnings.some((w) => w.includes("Zantiks runtime error at 12.500s") && w.includes("Unable to load audio file")),
+          xyFooterStripped: xyClean.kind === "xy" && xyClean.rowCount === 3 && xyClean.warnings.length === 0
+        };
+      }, { stream0FooterCsv, stream0ErrCsv, xyWithFooterCsv });
+
+      // Upload stream-0 CSV with Info footer -> Phase & Group shows exact 3 phases (no phantom "Service ..." bar)
+      await page.click('#analyzerStepper [data-goto="data"]');
+      await page.click("#clearAllBtn");
+      await page.setInputFiles("#analyzerFileInput", {
+        name: "04_qu_12w-20261209T232303.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(stream0FooterCsv, "utf8")
+      });
+      await page.waitForFunction(() => window.ZANTIKS_ANALYZER_UI.getState().summaryParsed?.filename === "04_qu_12w-20261209T232303.csv");
+      await page.click('#analyzerStepper [data-goto="plots"]');
+      await page.click('#chartTabsBar [data-chart-tab="comparison"]');
+      await page.selectOption("#compViewSel", "phase_totals");
+      const stream0ChartCheck = await page.evaluate(() => {
+        const st = window.ZANTIKS_ANALYZER_UI.getState();
+        const phases = st.analysis?.phases || [];
+        const xLabels = [...document.querySelectorAll("#compChartSvg text.az-x-label")]
+          .map((el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("").trim());
+        return {
+          exact3Phases: JSON.stringify(phases) === '["BASELINE","VIBRATION","ITI"]',
+          exact3Bars: document.querySelectorAll("#compChartSvg rect.az-comp-bar").length === 3 &&
+            JSON.stringify(xLabels) === '["BASELINE","VIBRATION","ITI"]'
+        };
+      });
+
+      // Multi-run ±15s Zantiks timestamp companion matching: T232303 + T234001 paired cleanly, distant T235500 rejected
+      await page.click('#analyzerStepper [data-goto="data"]');
+      await page.setInputFiles("#addRunFileInput", {
+        name: "04_qu_12w-20261209T234001.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(stream0FooterCsv, "utf8")
+      });
+      await page.waitForFunction(() => window.ZANTIKS_ANALYZER_UI.getState().runs.length === 2);
+      await page.setInputFiles("#addRunFileInput", {
+        name: "04_qu_12w-20261209T232304-qu_vibration_5x_u0_12w_XY.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(xyWithFooterCsv, "utf8")
+      });
+      await page.waitForFunction(() => window.ZANTIKS_ANALYZER_UI.getState().runs.some((r) => r.xyParsed?.filename === "04_qu_12w-20261209T232304-qu_vibration_5x_u0_12w_XY.csv"));
+      await page.setInputFiles("#addRunFileInput", {
+        name: "04_qu_12w-20261209T234002-qu_vibration_5x_u0_12w_XY.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(xyWithFooterCsv, "utf8")
+      });
+      await page.waitForFunction(() => window.ZANTIKS_ANALYZER_UI.getState().runs.some((r) => r.xyParsed?.filename === "04_qu_12w-20261209T234002-qu_vibration_5x_u0_12w_XY.csv"));
+      await page.setInputFiles("#addRunFileInput", {
+        name: "04_qu_12w-20261209T235500-qu_vibration_5x_u0_12w_XY.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(xyWithFooterCsv, "utf8")
+      });
+      await page.waitForFunction(() => (document.getElementById("toast")?.textContent || "").includes("04_qu_12w-20261209T235500"));
+      const tsMatchCheck = await page.evaluate(() => {
+        const st = window.ZANTIKS_ANALYZER_UI.getState();
+        const rA = st.runs.find((r) => r.filename === "04_qu_12w-20261209T232303.csv");
+        const rB = st.runs.find((r) => r.filename === "04_qu_12w-20261209T234001.csv");
+        const toastTxt = document.getElementById("toast")?.textContent || "";
+        const farMatch = window.ZANTIKS_ANALYZER_UI.matchCompanionToRun("04_qu_12w-20261209T235500-qu_vibration_5x_u0_12w_XY.csv", "xy");
+        return {
+          rAPaired: rA?.xyParsed?.filename === "04_qu_12w-20261209T232304-qu_vibration_5x_u0_12w_XY.csv" && rA?.xyParsed?.rowCount === 3,
+          rBPaired: rB?.xyParsed?.filename === "04_qu_12w-20261209T234002-qu_vibration_5x_u0_12w_XY.csv" && rB?.xyParsed?.rowCount === 3,
+          farRejected: farMatch.run === null && farMatch.matchKind === "unmatched" && toastTxt.includes("Warning:") && toastTxt.includes("Unmatched companion")
+        };
+      });
+
       const ok =
         errors.length === 0 &&
         poolNamesOk &&
@@ -5763,14 +5871,18 @@ try {
         periSvgCheck.curveCount >= 2 &&
         periSvgCheck.allStartWithM &&
         periSvgCheck.noneStartWithL &&
+        habitSvgCheck.hasMissingT1Group &&
         habitSvgCheck.curveCount >= 2 &&
         habitSvgCheck.allStartWithM &&
         habitSvgCheck.noneStartWithL &&
         Object.values(singleRowCheck).every(Boolean) &&
         Object.values(comp49Check).every(Boolean) &&
-        Object.values(comp20Check).every(Boolean);
-      report(ok, "Exported Python basename/scipy execution (pooled + special-char), ranked companion matching, Peri-Stimulus/Habituation M/L, 1-row QC & dense Phase & Group charts pass",
-        ok ? "" : JSON.stringify({ errors, poolNamesOk, poolPyExec, spNamesOk, spPyExec, compRun2Check, compPlate10Check, compUnmatchedCheck, periSvgCheck, habitSvgCheck, singleRowCheck, comp49Check, comp20Check }));
+        Object.values(comp20Check).every(Boolean) &&
+        Object.values(statusStripCheck).every(Boolean) &&
+        Object.values(stream0ChartCheck).every(Boolean) &&
+        Object.values(tsMatchCheck).every(Boolean);
+      report(ok, "Exported Python scipy execution, ranked/±15s companion matching, status-footer stripping, M/L SVG paths, 1-row QC & dense Phase & Group charts pass",
+        ok ? "" : JSON.stringify({ errors, poolNamesOk, poolPyExec, spNamesOk, spPyExec, compRun2Check, compPlate10Check, compUnmatchedCheck, periSvgCheck, habitSvgCheck, singleRowCheck, comp49Check, comp20Check, statusStripCheck, stream0ChartCheck, tsMatchCheck }));
       await page.close();
     }
   }

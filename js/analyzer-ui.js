@@ -1030,6 +1030,53 @@
       };
     }
 
+    // 3b. Zantiks service-name + near-timestamp match (±15 s)
+    // Handles stream-0 summary (`04_qu_12w-20261209T232303.csv`) paired with
+    // companion `_XY`/`_ZCHANGE` opened seconds later (`04_qu_12w-20261209T232304-..._XY.csv`).
+    const parseZantiksServiceTimestamp = (stem) => {
+      const m = /^([a-z0-9_.-]+?)-(\d{4})(\d{2})(\d{2})t(\d{2})(\d{2})(\d{2})(?:$|[-_.\s])/i.exec(String(stem || ""));
+      if (!m) return null;
+      const yr = +m[2], mo = +m[3], dy = +m[4], hh = +m[5], mm = +m[6], ss = +m[7];
+      if (mo < 1 || mo > 12 || dy < 1 || dy > 31 || hh > 23 || mm > 59 || ss > 59) return null;
+      const d = new Date(Date.UTC(yr, mo - 1, dy, hh, mm, ss));
+      if (
+        !Number.isFinite(d.getTime()) ||
+        d.getUTCFullYear() !== yr ||
+        (d.getUTCMonth() + 1) !== mo ||
+        d.getUTCDate() !== dy ||
+        d.getUTCHours() !== hh ||
+        d.getUTCMinutes() !== mm ||
+        d.getUTCSeconds() !== ss
+      ) {
+        return null;
+      }
+      return { service: m[1].toLowerCase(), epochSec: d.getTime() / 1000 };
+    };
+
+    const compTs = parseZantiksServiceTimestamp(rawStem);
+    if (compTs) {
+      const tsMatches = [];
+      for (const e of runEntries) {
+        const runTs = parseZantiksServiceTimestamp(e.rStemRaw);
+        if (!runTs || runTs.service !== compTs.service) continue;
+        const dt = Math.abs(runTs.epochSec - compTs.epochSec);
+        if (dt <= 15) tsMatches.push({ run: e.run, dt });
+      }
+      if (tsMatches.length > 0) {
+        tsMatches.sort((a, b) => a.dt - b.dt);
+        const minDt = tsMatches[0].dt;
+        const best = tsMatches.filter(m => m.dt === minDt);
+        if (best.length === 1) {
+          return { run: best[0].run, matchKind: "service_timestamp", warning: "" };
+        }
+        return {
+          run: null,
+          matchKind: "ambiguous",
+          warning: `Ambiguous companion "${rawName}": tied Zantiks timestamp match across ${best.map(m => m.run.runId).join(", ")}. Not attached.`
+        };
+      }
+    }
+
     // 4. Fallback ONLY for single loaded run or generic experiment context JSON
     if (ui.runs.length === 1) {
       return { run: ui.runs[0], matchKind: "single_run", warning: "" };
