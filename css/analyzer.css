@@ -440,6 +440,69 @@ body.analyzer-body {
   color: var(--text-muted);
 }
 
+/* Shared vibration controls on Data and Plots */
+.az-vibration-panel {
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  border: 1px solid #b6d8fb;
+  border-radius: var(--radius);
+  background: #f3f8ff;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.az-vibration-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.az-vibration-counts {
+  color: var(--accent-hover);
+  font-size: 13px;
+  margin-right: auto;
+}
+
+.az-vibration-row label:not([hidden]) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.az-vibration-panel p {
+  margin: 6px 0 0;
+}
+
+.az-vibration-panel p:empty,
+#exportVibrationBtn[hidden] {
+  display: none;
+}
+
+#exportVibrationBtn {
+  grid-column: 1 / -1;
+}
+
+#vibrationWindows { margin-top: 14px; }
+#vibrationWindows summary {
+  color: var(--accent-hover);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#vibrationWindows .az-table-wrap { max-height: 310px; }
+#vibrationWindows td { font-variant-numeric: tabular-nums; }
+#vibrationWindows .selected-metric { background: #eff6ff; color: var(--accent-hover); font-weight: 600; }
+
+.az-reference-note {
+  margin: 4px 0 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 /* Loaded Overview Metrics Grid */
 .az-overview-grid {
   margin-top: 12px;

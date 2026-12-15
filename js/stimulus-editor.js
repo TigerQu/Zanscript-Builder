@@ -415,7 +415,26 @@ function renderStimParams() {
           </div>
 
           <div class="nle-inspector" id="nleInspector"></div>
+          <div class="nle-vibration-panel" id="nleVibrationPanel" hidden>
+            <div class="nle-insp-field">
+              <label for="nleVibrationMode">CSV Analyzer default</label>
+              <select id="nleVibrationMode" aria-describedby="nleVibrationSummary nleVibrationHint">
+                <option value="trains">Trains</option>
+                <option value="taps">Individual taps</option>
+              </select>
+            </div>
+            <div role="status">
+              <strong id="nleVibrationSummary"></strong>
+              <div id="nleVibrationHint"></div>
+            </div>
+          </div>
         </div>`;
+
+    document.getElementById("nleVibrationMode").addEventListener("change", (event) => {
+      state.vibrationMode = event.target.value === "taps" ? "taps" : "trains";
+      renderNleSummaryBar();
+      scheduleExperimentAutosave();
+    });
 
     let rafId = null;
     function scheduleRefresh() {

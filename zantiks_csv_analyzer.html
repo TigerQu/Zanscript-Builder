@@ -98,6 +98,28 @@
         </div>
       </div>
 
+      <template id="vibrationControls">
+        <div class="az-vibration-row">
+          <strong class="az-vibration-counts" aria-live="polite"></strong>
+          <label>Analyze as
+            <select class="az-select az-select-sm" data-vibration-mode>
+              <option value="auto">Auto</option>
+              <option value="trains">Vibration trains</option>
+              <option value="taps">Individual taps</option>
+            </select>
+          </label>
+          <label>Train response
+            <select class="az-select az-select-sm" data-vibration-metric>
+              <option value="mean">Mean of bins</option>
+              <option value="peak">Peak bin</option>
+            </select>
+          </label>
+        </div>
+        <p class="az-vibration-info"></p>
+        <p class="az-inline-warn" role="status"></p>
+      </template>
+      <section id="dataVibrationPanel" class="az-vibration-panel" aria-label="Vibration analysis" hidden></section>
+
       <div class="card" id="loadedOverviewCard">
         <div class="card-header">
           <h3 class="card-title">Loaded Dataset &amp; Runs</h3>
@@ -487,6 +509,8 @@
           </div>
         </div>
 
+        <section id="plotVibrationPanel" class="az-vibration-panel" aria-label="Vibration analysis" hidden></section>
+
         <div class="az-charts-panel">
           <div class="az-chart-tabs az-tabs-4" id="chartTabsBar" role="tablist">
             <button type="button" class="az-chart-tab active" role="tab" aria-selected="true" data-chart-tab="timeseries">
@@ -558,11 +582,25 @@
               </div>
             </div>
 
+            <p class="az-reference-note" id="traceReferenceNote" hidden></p>
             <div class="az-chart-legend" id="tsLegend"></div>
             <div class="az-chart-stage" id="tsChartStage">
               <svg id="tsChartSvg" class="az-svg-chart" viewBox="0 0 880 320" preserveAspectRatio="xMidYMid meet"></svg>
               <div class="az-chart-tooltip" id="tsTooltip" style="display:none;"></div>
             </div>
+            <details id="vibrationWindows" hidden>
+              <summary>Vibration events · Before, during and after</summary>
+              <p class="az-reference-note" id="vibrationWindowsNote"></p>
+              <div class="az-table-wrap">
+                <table class="az-table" aria-describedby="vibrationWindowsNote">
+                  <thead><tr>
+                    <th>Event</th><th>Onset</th><th>Group</th><th>Wells</th>
+                    <th>Before</th><th>Mean</th><th>Peak</th><th>After</th><th>Mean − before</th>
+                  </tr></thead>
+                  <tbody id="vibrationWindowsBody"></tbody>
+                </table>
+              </div>
+            </details>
           </div>
 
           <!-- TAB 2: PHASE & GROUP COMPARISON + QUICK SCREENING STATS -->
@@ -714,6 +752,7 @@
                 <button type="button" class="btn btn-sm" id="exportSummaryBtn">Well Summary CSV</button>
                 <button type="button" class="btn btn-sm" id="exportCleaningLogBtn">Cleaning Log (.txt)</button>
                 <button type="button" class="btn btn-sm" id="exportPythonBtn">Python Script (.py)</button>
+                <button type="button" class="btn btn-sm" id="exportVibrationBtn" title="Per-well events with mean, peak and matching pre- and post-event windows" hidden>Vibration Events CSV</button>
               </div>
             </div>
           </div>
@@ -833,6 +872,7 @@
 
 <!-- Classic synchronous scripts (shared Builder modules without Builder main.js) -->
 <script src="js/catalogs.js"></script>
+<script src="js/vibration-trains.js"></script>
 <script src="js/maze-editor.js"></script>
 <script src="js/state.js"></script>
 <script src="js/helpers.js"></script>

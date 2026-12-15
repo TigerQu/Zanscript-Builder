@@ -4103,6 +4103,7 @@ try {
       const auditPreview = await page.evaluate(() => {
         const st = window.ZANTIKS_ANALYZER_UI.getState();
         return {
+          version: window.ZANTIKS_ANALYZER_CORE.ANALYZER_VERSION,
           pill: document.getElementById("cleaningLogAuditSummary")?.textContent.trim() || "",
           a1Source: st.analysis.wellsById.A1.excludeSource,
           d5Source: st.analysis.wellsById.D5.excludeSource,
@@ -4157,7 +4158,7 @@ try {
       const logTxt = logDl.text;
       const logChecks = {
         filename: logDl.filename.endsWith("_cleaning_log.txt"),
-        version: logTxt.includes("v2.0.0"),
+        version: Boolean(auditPreview.version) && logTxt.includes("CSV Analyzer v" + auditPreview.version),
         thresholds: logTxt.includes("Zebrafish Larvae") && logTxt.includes("0.1 mm") && logTxt.includes("120 mm/s") && logTxt.includes("MAD"),
         sourceFile: logTxt.includes("demo_vmr_ld_2x300s_24w.csv"),
         autoExcluded: logTxt.includes("Auto-excluded wells:") && logTxt.includes("D5") && logTxt.includes("empty_well") && logTxt.includes("totalDist=0.00 mm"),
@@ -5883,6 +5884,171 @@ try {
         Object.values(tsMatchCheck).every(Boolean);
       report(ok, "Exported Python scipy execution, ranked/±15s companion matching, status-footer stripping, M/L SVG paths, 1-row QC & dense Phase & Group charts pass",
         ok ? "" : JSON.stringify({ errors, poolNamesOk, poolPyExec, spNamesOk, spPyExec, compRun2Check, compPlate10Check, compUnmatchedCheck, periSvgCheck, habitSvgCheck, singleRowCheck, comp49Check, comp20Check, statusStripCheck, stream0ChartCheck, tsMatchCheck }));
+      await page.close();
+    }
+
+    // 7s. Six vibration trains, eight taps each. The recording and the expected responses are synthetic.
+    {
+      const starts = [30, 60, 90, 120, 150, 180];
+      const builder = await openFreshPage("#stimulus");
+      const trainPayload = await builder.page.evaluate((starts) => {
+        state.plateId = "6well";
+        state.stimId = "multi_phase";
+        Object.assign(state.stimParams, { mpTimelineSec: 210, mpCycles: 1, timeBinSec: 1, acclimSec: 0 });
+        state.timelineClips = [
+          { id: 1, track: "WHITE", startSec: 0, endSec: 210, val: 100 },
+          ...starts.map((startSec, i) => ({
+            id: i + 2, track: "VIB", startSec, endSec: startSec + 8, val: "U0", repeatSec: 1
+          }))
+        ];
+        renderStimGrid();
+        renderStimParams();
+        refreshAll();
+        return buildExperimentPayload();
+      }, starts);
+      const summary = await builder.page.textContent("#nleVibrationSummary");
+      await builder.page.selectOption("#nleVibrationMode", "taps");
+      const tapPayload = await builder.page.evaluate(() => buildExperimentPayload());
+      const roundTrip = await builder.page.evaluate(({ trainPayload, tapPayload }) => {
+        // The analysis preference must not alter any command in the hardware script.
+        const restore = (payload, mode) => {
+          applyExperimentData(payload);
+          if (payload.experiment.vibrationMode !== mode || document.getElementById("nleVibrationMode").value !== mode ||
+              buildExperimentPayload().experiment.vibrationMode !== mode) return null;
+          return refreshAll._latestBundle[4].code;
+        };
+        const script = restore(trainPayload, "trains");
+        return script !== null && script === restore(tapPayload, "taps") &&
+          (script.match(/ZCOMMAND\("U0 /g) || []).length === 48;
+      }, { trainPayload, tapPayload });
+      await builder.page.close();
+
+      // Encode the legacy CSV independently of the Builder. All 55 slices belong to one TRIAL.
+      const wells = ["A1", "A2", "A3", "B1", "B2", "B3"];
+      const lines = [["RUNTIME", "PHASE", "TRIAL", "TIME_BIN", ...wells.map(w => "DIST_" + w)].join(",")];
+      const addBin = (phase, value) => lines.push([
+        lines.length, phase, 1, lines.length, ...wells.map((_, i) => value + i / 10)
+      ].join(","));
+      for (let i = 0; i < 30; i++) addBin("S1_WHITE", 1);
+      let slice = 1;
+      for (let train = 0; train < 6; train++) {
+        // A1 has mean 9.5 and peak 15 on train 1. Both fall by 1 with each new train.
+        for (const v of [1, 3, 2, 9, 4, 5, 3, 1]) addBin("S" + (++slice) + "_WHITE_VU0", v + 6 - train);
+        const rest = "S" + (++slice) + "_WHITE";
+        for (let i = 0; i < 22; i++) addBin(rest, 2 + train);
+      }
+      const csv = lines.join("\n") + "\n";
+      const { page, errors } = await openFreshAnalyzer();
+      const checks = await page.evaluate(({ csv, starts, tapPayload }) => {
+        const core = window.ZANTIKS_ANALYZER_CORE;
+        const parsed = core.parseZantiksCsv(csv, "synthetic.csv");
+        const raw = JSON.stringify(parsed.rows);
+        const grouped = core.computeAnalysis({ parsed });
+        const taps = core.computeAnalysis({ parsed, vibrationMode: "taps" });
+        const peak = core.computeAnalysis({ parsed, vibrationMode: "trains", vibrationMetric: "peak" });
+        const trimmed = core.computeAnalysis({ parsed, trimWindow: { trimStartSec: 34 } });
+        const missing = core.computeAnalysis({ parsed: core.parseZantiksCsv(
+          csv.replace("34,S5_WHITE_VU0,1,34,15,", "34,S5_WHITE_VU0,1,34,,"), "missing.csv"
+        ) });
+        // Earlier offline exports stored both a grouped label and the original slice.
+        const prior = core.parseZantiksCsv([
+          "RUNTIME,PHASE,PHASE_RAW,TRIAL,TIME_BIN,DIST_A1",
+          "1,T01_WHITE_VU0,S2_WHITE_VU0,1,1,7",
+          "2,T01_WHITE_VU0,S3_WHITE_VU0,1,2,9",
+          "3,S4_WHITE,S4_WHITE,1,3,1"
+        ].join("\n"), "prior.csv");
+        const context = core.parseExperimentContext(tapPayload);
+        const fromBuilder = core.computeAnalysis({ parsed, context, vibrationMode: "auto" });
+        const runs = ["a", "b"].map(id => ({ id, runId: id, summaryParsed: parsed, context }));
+        const pooled = core.analyzePooledRuns(runs, { scope: "pooled", vibrationMode: "trains", vibrationMetric: "peak" });
+        const responses = a => a.wellsById.A1.habituation?.trialPeaks || [];
+        const expectedPeaks = "15,14,13,12,11,10";
+        const { stimulusMarkers, phaseSpans } = grouped.timeSeries;
+        const vib = grouped.vibration;
+
+        // Change one property at a time. A coincident trial number alone cannot join two taps.
+        const [first, second] = parsed.rows.slice(30, 32);
+        const pairCount = delta => window.ZANTIKS_VIBRATION.detect(
+          [first, { ...second, ...delta }], parsed.binDurationSec
+        ).trainCount;
+        const tidy = core.exportTidyLongCsv({ parsed, analysis: grouped }, { includeBom: false });
+        const [header, ...rows] = tidy.trim().split(/\r?\n/).map(line => line.split(","));
+        const col = name => header.indexOf(name);
+        const tidyA1 = rows.filter(row => row[col("well")] === "A1");
+        const eventCount = analysis => core.exportVibrationCsv({ parsed, analysis }, { includeBom: false })
+          .trim().split(/\r?\n/).length - 1;
+        return {
+          auto: vib?.mode === "trains" && vib.source === "csv" && vib.metric === "mean" && vib.trainCount === 6 &&
+            vib.tapCount === 48 && vib.minTaps === 8 && vib.maxTaps === 8 && vib.eventCount === 6 && vib.trainBins === 8,
+          onsets: stimulusMarkers.map(m => m.relTime).join() === starts.join() && phaseSpans.length === 13 &&
+            phaseSpans.filter((_, i) => i % 2).every(s => s.binCount === 8),
+          mean: responses(grouped).join() === "9.5,8.5,7.5,6.5,5.5,4.5" && grouped.wellsById.A1.startle?.stimMean === 7,
+          peak: responses(peak).join() === expectedPeaks && peak.wellsById.A1.startle?.stimMean === 12.5,
+          missing: responses(missing)[0] === null && missing.wellsById.A1.habituation.habituationIndex === null &&
+            missing.wellsById.A2.habituation.trialPeaks[0] === 9.6,
+          prior: prior.rows.map(r => r.phase).join() === "S2_WHITE_VU0,S3_WHITE_VU0,S4_WHITE" &&
+            responses(core.computeAnalysis({ parsed: prior, vibrationMode: "taps" })).join() === "7,9",
+          taps: taps.timeSeries.stimulusMarkers.length === 48 && taps.timeSeries.phaseSpans.length === 55 &&
+            responses(taps).length === 48 && responses(taps).slice(0, 8).join() === "7,9,8,15,10,11,9,7",
+          context: fromBuilder.vibration?.mode === "taps" && fromBuilder.vibration.source === "builder" && responses(fromBuilder).length === 48,
+          pooledOverride: pooled.runAnalyses.length === 2 && pooled.vibration?.eventCount === 12 &&
+            pooled.runAnalyses.every(r => responses(r.analysis).join() === expectedPeaks),
+          boundaries: pairCount({}) === 1 && pairCount({ phase: "S3_WHITE_VU1" }) === 0 &&
+            pairCount({ phase: "S4_WHITE_VU0" }) === 0 && pairCount({ trial: 2 }) === 0 &&
+            pairCount({ timeBin: second.timeBin + 1 }) === 0 &&
+            pairCount({ runtime: second.runtime + 1, relTime: second.relTime + 1 }) === 0,
+          partial: trimmed.vibration?.partialCount === 1 && trimmed.timeSeries.stimulusMarkers.length === 5 &&
+            responses(trimmed).join() === "8.5,7.5,6.5,5.5,4.5",
+          events: eventCount(grouped) === 6 * parsed.wells.length && eventCount(taps) === 48 * parsed.wells.length,
+          tidy: rows.length === 210 * parsed.wells.length && tidyA1.length === 210 &&
+            tidyA1.every((r, i) => r[col("phase")] === parsed.rows[i].phase && +r[col("dist_mm")] === parsed.rows[i].dist.A1) &&
+            starts.every((start, i) => tidyA1.slice(start, start + 8).every((r, j) =>
+              r[col("analysis_phase")] === "T0" + (i + 1) + "_WHITE_VU0" &&
+              +r[col("train_id")] === i + 1 && +r[col("tap_in_train")] === j + 1)),
+          unchanged: parsed.rows.length === 210 && JSON.stringify(parsed.rows) === raw
+        };
+      }, { csv, starts, tapPayload });
+
+      await page.setInputFiles("#analyzerFileInput", {
+        name: "synthetic.csv", mimeType: "text/csv", buffer: Buffer.from(csv)
+      });
+      await page.waitForFunction(() => window.ZANTIKS_ANALYZER_UI.getState().summaryParsed?.filename === "synthetic.csv");
+      const getResponse = () => page.evaluate(() =>
+        window.ZANTIKS_ANALYZER_UI.getState().analysis.wellsById.A1.habituation?.trialPeaks || []);
+      const dataOk = await page.isVisible("#dataVibrationPanel") &&
+        await page.inputValue("#dataVibrationModeSel") === "auto" && (await getResponse())[0] === 9.5;
+      await page.selectOption("#dataVibrationMetricSel", "peak");
+      await page.click('#analyzerStepper [data-goto="plots"]');
+      await page.selectOption("#tsTraceViewSel", "peri");
+      const band = page.locator("#tsChartSvg .az-vibration-band");
+      await page.click("#vibrationWindows summary");
+      const windowRows = page.locator("#vibrationWindowsBody tr");
+      await windowRows.first().waitFor();
+      const plotOk = await page.isVisible("#plotVibrationPanel") && await band.count() === 1 &&
+        await windowRows.count() === 6 && await windowRows.first().locator(".selected-metric").innerText() === "15.250" &&
+        await page.inputValue("#plotVibrationMetricSel") === "peak" && (await getResponse())[0] === 15;
+      await page.selectOption("#plotVibrationModeSel", "taps");
+      const tapsOk = await band.count() === 0 && (await getResponse()).length === 48 &&
+        await windowRows.count() === 48 && await windowRows.nth(1).locator("td").nth(4).innerText() === "—";
+      await page.click('#analyzerStepper [data-goto="data"]');
+      const synced = await page.inputValue("#dataVibrationModeSel") === "taps";
+      await page.selectOption("#dataVibrationModeSel", "trains");
+      await page.selectOption("#dataVibrationMetricSel", "mean");
+      const restored = (await getResponse()).join() === "9.5,8.5,7.5,6.5,5.5,4.5";
+      await page.click('#analyzerStepper [data-goto="export"]');
+      const [download] = await Promise.all([page.waitForEvent("download"), page.click("#exportVibrationBtn")]);
+      const [columns, ...events] = fs.readFileSync(await download.path(), "utf8").trim().split(/\r?\n/).map(s => s.split(","));
+      const firstEvent = name => events[0]?.[columns.indexOf(name)];
+      const exported = events.length === 6 * wells.length &&
+        firstEvent("well") === "A1" && firstEvent("raw_phase_start") === "S2_WHITE_VU0" &&
+        firstEvent("raw_phase_end") === "S9_WHITE_VU0" && +firstEvent("mean_dist_mm_bin") === 9.5 &&
+        +firstEvent("peak_dist_mm_bin") === 15 && +firstEvent("pre_mean_dist_mm_bin") === 1 &&
+        +firstEvent("post_mean_dist_mm_bin") === 2;
+      const builderOk = /\b48\b/.test(summary) && /\b6\b/.test(summary) && /\b8\b/.test(summary) && roundTrip;
+      const all = { builderOk, ...checks, dataOk, plotOk, tapsOk, synced, restored, exported };
+      const ok = errors.length === 0 && builder.errors.length === 0 && Object.values(all).every(Boolean);
+      report(ok, "Vibration train and tap modes preserve raw bins, honor Builder settings and synchronize measurements, plots and CSV exports",
+        ok ? "" : JSON.stringify({ errors, builderErrors: builder.errors, summary, ...all }));
       await page.close();
     }
   }

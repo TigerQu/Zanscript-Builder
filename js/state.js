@@ -549,6 +549,7 @@ const state = {
   plateGeometries: cloneDefaultGeometries(),
   customMaze: cloneDefaultCustomMaze(),
   timelineClips: cloneDefaultTimelineClips(),
+  vibrationMode: "trains",
   selectedClipId: 2,
   showUnderTracks: false,
   unitZ3RgbMap: "DOCS",
@@ -593,6 +594,7 @@ function resetAssayFieldsAndDom() {
   state.z3RgbMap = state.unitZ3RgbMap || "DOCS";
   state.customMaze = cloneDefaultCustomMaze();
   state.timelineClips = cloneDefaultTimelineClips();
+  state.vibrationMode = "trains";
   state.selectedClipId = 2;
   state.stimParams = cloneDefaultStimParams();
 

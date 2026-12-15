@@ -4,6 +4,37 @@
 
 let timelineModel = { totalRuntimeSec: 0, preSetupSec: 0, segs: [] };
 
+function renderNleVibrationSummary(comp) {
+  const panel = document.getElementById("nleVibrationPanel");
+  if (!panel) return;
+  panel.hidden = !comp.hasAnyVibClip;
+  if (panel.hidden) return;
+
+  const mode = document.getElementById("nleVibrationMode");
+  mode.value = state.vibrationMode;
+  const { trains, trainCount } = window.ZANTIKS_VIBRATION.fromSlices(comp.slices);
+  const taps = comp.slices.filter(s => s.vibTrigger).length;
+  const grouped = trains.reduce((total, t) => total + t.count, 0);
+  const cycles = Math.max(1, parseInt(state.stimParams.mpCycles, 10) || 1);
+  const summary = [`${taps} vibration tap${taps === 1 ? "" : "s"}${cycles > 1 ? " per cycle" : ""}`];
+  if (trainCount) {
+    const equalSize = trains.every(t => t.count === trains[0].count);
+    summary.push(`${trainCount} train${trainCount === 1 ? "" : "s"}${equalSize ? " of " + trains[0].count : ""}`);
+    if (taps > grouped) summary.push(`${taps - grouped} ungrouped`);
+  } else {
+    summary.push("No trains detected");
+  }
+  document.getElementById("nleVibrationSummary").textContent = summary.join(" · ");
+
+  let hint = "A train needs matching taps in consecutive time bins.";
+  if (trainCount) {
+    hint = mode.value === "taps"
+      ? "The Analyzer counts each tap separately."
+      : "The Analyzer counts each train as one stimulus.";
+  }
+  document.getElementById("nleVibrationHint").textContent = hint + " Scripts and raw CSV rows stay unchanged.";
+}
+
 function renderNleSummaryBar(cfgIn) {
   const sumBar = document.getElementById("nleSummaryBar");
   if (!sumBar) return;
@@ -14,6 +45,7 @@ function renderNleSummaryBar(cfgIn) {
     state.stimParams.timeBinSec,
     baseTemp
   );
+  renderNleVibrationSummary(comp);
   const totalSec = Math.max(1, comp.totalSec);
   const segs = [];
   for (const sl of comp.slices) {

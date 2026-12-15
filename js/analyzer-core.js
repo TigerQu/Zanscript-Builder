@@ -12,7 +12,7 @@
   const DEFAULT_EXPERIMENT_FORMAT = "zanscript-builder-experiment";
   const EXPERIMENT_ZIP_ENTRY = "experiment.json";
   const UTF8_BOM = "\uFEFF";
-  const ANALYZER_VERSION = "2.0.0";
+  const ANALYZER_VERSION = "2.1.0";
 
   function parseIntOr(val, fallback) {
     const n = parseInt(val, 10);
@@ -1234,6 +1234,8 @@
       timeBin: upper.findIndex(h => h === "TIME_BIN" || h === "BIN")
     };
 
+    // Earlier offline train exports kept the instrument's slice names in PHASE_RAW.
+    const rawPhaseIndex = upper.indexOf("PHASE_RAW");
     const distCols = {};
     const msdCols = {};
     const zdCols = {};
@@ -1368,7 +1370,10 @@
 
       const unitId = metaIdx.unitId >= 0 ? String(cols[metaIdx.unitId] || "").trim() : "";
       const tempC = metaIdx.tempC >= 0 ? parseNumeric(cols[metaIdx.tempC]) : null;
-      const phase = metaIdx.phase >= 0 ? String(cols[metaIdx.phase] || "").trim() : "";
+      const label = metaIdx.phase >= 0 ? String(cols[metaIdx.phase] || "").trim() : "";
+      const rawPhase = rawPhaseIndex >= 0 ? String(cols[rawPhaseIndex] || "").trim() : "";
+      const phase = /^T\d+_.*_VU[0-3]$/i.test(label) && /^S\d+_/i.test(rawPhase) &&
+        label.replace(/^T\d+/i, "") === rawPhase.replace(/^S\d+/i, "") ? rawPhase : label;
       const trial = metaIdx.trial >= 0 ? parseNumeric(cols[metaIdx.trial]) : null;
       const day = metaIdx.day >= 0 ? parseNumeric(cols[metaIdx.day]) : null;
       const hour = metaIdx.hour >= 0 ? parseNumeric(cols[metaIdx.hour]) : null;
@@ -1852,6 +1857,8 @@
       zoneMode,
       zoneLabels,
       stimId,
+      vibrationMode: stimId === "multi_phase" && ["trains", "taps"].includes(exp.vibrationMode)
+        ? exp.vibrationMode : null,
       stimName: getStimulusName(stimId),
       stimParams,
       ledColor: String(inputs.ledColor || "WHITE").toUpperCase(),
@@ -3607,7 +3614,22 @@
     };
   }
 
-  function computePeriStimulusAndHabituation(rows, parsed, stimulusMarkers, wellSummaries, activeGroupNames, hasPpi, hasDistLike, binSec) {
+  // Complete bins only. A missing reading cannot silently shorten a train or
+  // turn a lost tracking sample into a zero-distance response.
+  function eventStats(rows, parsed, well, metric, start, count) {
+    if (start < 0 || start + count > rows.length) return null;
+    let total = 0, peak = -Infinity;
+    for (let i = start; i < start + count; i++) {
+      const value = extractRowMetricValue(rows[i], well, metric, parsed);
+      if (!Number.isFinite(value)) return null;
+      total += value;
+      peak = Math.max(peak, value);
+    }
+    return { mean: total / count, peak };
+  }
+
+  function computePeriStimulusAndHabituation(rows, parsed, stimulusMarkers, wellSummaries, activeGroupNames, hasPpi, hasDistLike, binSec, vibration) {
+    if (vibration && !hasPpi) stimulusMarkers = vibration.events;
     if (!Array.isArray(stimulusMarkers) || stimulusMarkers.length === 0 || !Array.isArray(rows) || rows.length === 0) {
       return { periStimulus: null, habituationByWell: {}, habituationByGroup: {} };
     }
@@ -3622,8 +3644,20 @@
       const gap = stimulusMarkers[i].rowIndex - stimulusMarkers[i - 1].rowIndex;
       if (gap > 1 && gap < minGapBins) minGapBins = gap;
     }
-    const preBins = Math.min(Math.max(1, Math.floor((minGapBins - 1) / 3)), Math.max(1, Math.round(5 / binSec)));
-    const postBins = Math.min(Math.max(2, minGapBins - preBins - 1), Math.max(3, Math.round(10 / binSec)));
+    let preBins = Math.min(Math.max(1, Math.floor((minGapBins - 1) / 3)), Math.max(1, Math.round(5 / binSec)));
+    let postBins = Math.min(Math.max(2, minGapBins - preBins - 1), Math.max(3, Math.round(10 / binSec)));
+    if (vibration?.mode === "trains") {
+      // Fit the full train even when it is longer than the old post-onset window.
+      // Use one train length on each side where inter-train spacing permits.
+      let width = 1, gap = Infinity;
+      stimulusMarkers.forEach((event, i) => {
+        width = Math.max(width, event.bins);
+        if (i) gap = Math.min(gap, event.rowIndex - stimulusMarkers[i - 1].rowIndex);
+      });
+      const flank = Math.max(0, Math.min(width, Math.floor((gap - width) / 2)));
+      preBins = flank;
+      postBins = width + flank - 1;
+    }
     const offsets = [];
     for (let k = -preBins; k <= postBins; k++) offsets.push(k);
     const offsetsSec = offsets.map(k => roundNum(k * binSec, 2));
@@ -3644,6 +3678,8 @@
             for (const mk of markers) {
               const rIdx = mk.rowIndex + off;
               if (rIdx >= 0 && rIdx < rows.length) {
+                if (vibration && (rows[rIdx].trial !== mk.trial ||
+                    Math.abs((rows[rIdx].runtime - mk.runtime) - off * binSec) > binSec * 0.5)) continue;
                 const v = extractRowMetricValue(rows[rIdx], w, metricId, parsed);
                 if (v !== null && Number.isFinite(v)) { wSum += v; wCnt++; }
               }
@@ -3687,20 +3723,23 @@
     const habitMarkers = (hasPpi && paMarkers.length >= 2) ? paMarkers : stimulusMarkers;
     const trialLabels = habitMarkers.map((m, idx) => `T${idx + 1}`);
     const habituationByWell = {};
+    const responsesByWell = {};
 
-    if (habitMarkers.length >= 2) {
+    if (habitMarkers.length >= 2 || vibration) {
       for (const ws of wellSummaries) {
         const w = ws.well;
-        const trialPeaks = [];
-        for (const mk of habitMarkers) {
-          // Take peak value within the stimulus bin (and adjacent bin if multi-bin stim)
-          let peak = null;
-          const r0 = mk.rowIndex;
-          const v0 = extractRowMetricValue(rows[r0], w, metricId, parsed);
-          if (v0 !== null && Number.isFinite(v0)) peak = v0;
-          trialPeaks.push(peak !== null ? roundNum(peak, 3) : null);
-        }
-        const finitePeaks = trialPeaks.filter(v => v !== null);
+        // trialPeaks is the legacy field name used by charts and plate pooling.
+        const values = habitMarkers.map(mk => {
+          const stats = eventStats(rows, parsed, w, metricId, mk.rowIndex, mk.bins || 1);
+          return stats ? stats[vibration?.metric || "peak"] : null;
+        });
+        responsesByWell[w] = values;
+        if (habitMarkers.length < 2) continue;
+        const trialPeaks = values.map(v => v === null ? null : roundNum(v, 3));
+        // Do not swap neighboring events into the first/last pair on missing data.
+        const finitePeaks = vibration
+          ? (values.every(Number.isFinite) ? values : [])
+          : trialPeaks.filter(v => v !== null);
         let meanFirst2 = null;
         let meanLast2 = null;
         let habituationIndex = null;
@@ -3756,6 +3795,11 @@
 
     const defaultKey = (hasPpi && byType.PULSE_ALONE) ? "PULSE_ALONE" : "ALL";
     const periStimulus = {
+      vibrationMode: vibration?.mode || null,
+      vibrationMetric: vibration?.metric || null,
+      vibrationTapCount: vibration?.events.reduce((n, event) => n + event.bins, 0) || 0,
+      trainBins: vibration?.trainBins || 0,
+      binSec,
       metric: metricId,
       unit: metricId === "dist" ? "mm" : "px",
       preBins,
@@ -3773,7 +3817,7 @@
       habituationByGroup
     };
 
-    return { periStimulus, habituationByWell, habituationByGroup };
+    return { periStimulus, habituationByWell, habituationByGroup, responsesByWell };
   }
 
   // ---------------------------------------------------------------------------
@@ -4938,7 +4982,10 @@
     const binSec = ctxBinSec !== null ? ctxBinSec : (parsed.binDurationSec || 1);
     const effectiveBinInferred = parsed.binDurationInferred !== false || ctxBinSec !== null;
     const trimRes = filterRowsByTrimWindow(parsed.rows, trimWindow);
-    const rows = trimRes.rows;
+    // Existing consumers may load analyzer-core.js by itself without the shared module.
+    const { rows, vibration } = global.ZANTIKS_VIBRATION
+      ? global.ZANTIKS_VIBRATION.project(parsed, trimRes.rows, binSec, opts)
+      : { rows: trimRes.rows, vibration: null };
     const trimInfo = {
       active: trimRes.active,
       invalid: Boolean(trimRes.invalid),
@@ -5059,26 +5106,43 @@
           trial: row.trial
         };
         phaseSpans.push(span);
-        if (cls.isStim) {
+        const tap = vibration?.byRow[row.index];
+        if (cls.isStim && !tap?.partial) {
           const shortLbl = ph === "PULSE_ALONE" ? "Pulse"
             : (ph === "PPI_TRIAL" ? "PPI"
             : (ph === "VIBRATION" ? "Vib"
             : (ph === "AUDIO_PULSE" ? "Audio" : ph)));
-          stimulusMarkers.push({
+          const grouped = tap && vibration.mode === "trains";
+          const marker = {
             relTime: row.relTime,
             runtime: row.runtime,
             rowIndex: i,
             phase: ph,
-            label: row.trial != null ? `${shortLbl} #${row.trial}` : shortLbl,
+            label: grouped ? "Train " + tap.trainId + " (" + tap.count + " taps)"
+              : (row.trial != null ? `${shortLbl} #${row.trial}` : shortLbl),
             type: cls.stimType || "stim",
-            trial: row.trial
-          });
+            trial: row.trial,
+            bins: grouped ? tap.count : 1
+          };
+          stimulusMarkers.push(marker);
+          if (vibration && marker.type === "vib") {
+            vibration.events.push({
+              ...marker, rawIndex: row.index, trainId: tap?.trainId || null,
+              tap: grouped ? null : (tap?.tap || null)
+            });
+          }
         }
       }
     }
 
     // If CSV had no PHASE markers but context provides stimulus schedule, project them
-    if (stimulusMarkers.length === 0 && context && Array.isArray(context.stimulusEvents)) {
+    if (vibration) {
+      vibration.eventCount = vibration.events.length;
+      const width = vibration.events[0]?.bins || 0;
+      if (vibration.mode === "trains" && width > 1 &&
+          vibration.events.every(event => event.bins === width)) vibration.trainBins = width;
+    }
+    if (!vibration && stimulusMarkers.length === 0 && context && Array.isArray(context.stimulusEvents)) {
       for (const ev of context.stimulusEvents) {
         if (ev.timeSec <= parsed.durationSec) {
           stimulusMarkers.push({
@@ -5181,7 +5245,6 @@
       const ppiTrialVals = [];
       const pulseAloneMsdVals = [];
       const ppiTrialMsdVals = [];
-      const stimTrialList = [];
 
       const zTimeTotals = {};
       const zDistTotals = {};
@@ -5221,9 +5284,8 @@
         if (primaryStartleVal !== null) {
           if (cls.kind === "baseline") baselineVals.push(primaryStartleVal);
           if (cls.kind === "iti") itiVals.push(primaryStartleVal);
-          if (cls.isStim) {
+          if (cls.isStim && !vibration?.byRow[row.index]?.partial) {
             stimVals.push(primaryStartleVal);
-            stimTrialList.push({ phase: ph, val: primaryStartleVal });
           }
           if (/^PULSE_ALONE\b/i.test(ph)) {
             pulseAloneVals.push(primaryStartleVal);
@@ -5434,7 +5496,7 @@
 
     // 5b. Peri-stimulus aligned traces & trial habituation
     const periCalc = computePeriStimulusAndHabituation(
-      rows, parsed, stimulusMarkers, wellSummaries, activeGroupNames, hasPpi, hasDistLike, binSec
+      rows, parsed, stimulusMarkers, wellSummaries, activeGroupNames, hasPpi, hasDistLike, binSec, vibration
     );
     const periStimulus = periCalc.periStimulus;
     const hasPeriStimulus = Boolean(periStimulus);
@@ -5442,6 +5504,11 @@
     for (const ws of wellSummaries) {
       const hb = periCalc.habituationByWell[ws.well] || null;
       ws.habituation = hb;
+      if (vibration && !hasPpi && ws.startle) {
+        const score = computeStats(periCalc.responsesByWell?.[ws.well] || []).mean;
+        ws.startle.stimMean = score === null ? null : roundNum(score, 3);
+        ws.startle.habituationPct = hb?.habituationIndex ?? null;
+      }
       ws.heatmapValues.habituationPct = hb ? hb.habituationIndex : null;
     }
 
@@ -5826,6 +5893,7 @@
       availableMetrics,
       layout,
       phases: uniquePhases,
+      vibration,
       capabilities: {
         hasDist: hasDistLike,
         hasMsd: parsed.hasMsd,
@@ -5962,6 +6030,21 @@
     };
   }
 
+  function summarizeVibrations(entries) {
+    const plans = entries.map(e => e.analysis.vibration).filter(Boolean);
+    if (!plans.length) return null;
+    const common = (key, fallback = "mixed") =>
+      plans.every(v => v[key] === plans[0][key]) ? plans[0][key] : fallback;
+    const count = key => plans.reduce((n, v) => n + v[key], 0);
+    return {
+      mode: common("mode"), metric: common("metric"), source: common("source"),
+      trainCount: count("trainCount"), tapCount: count("tapCount"),
+      eventCount: count("eventCount"), partialCount: count("partialCount"),
+      minTaps: Math.min(...plans.map(v => v.minTaps)), maxTaps: Math.max(...plans.map(v => v.maxTaps)),
+      trainBins: common("trainBins", 0)
+    };
+  }
+
   function analyzePooledRuns(runsRaw, options) {
     const opts = options || {};
     const runs = Array.isArray(runsRaw) ? runsRaw.filter(Boolean) : [];
@@ -6056,6 +6139,8 @@
         zchange: r.zchangeParsed || r.zchange || null,
         xyParsed: r.xyParsed || r.xy || null,
         context: r.context || null,
+        vibrationMode: opts.vibrationMode,
+        vibrationMetric: opts.vibrationMetric,
         groups: r.groups || {},
         groupOrder: r.groupOrder || unionGroupOrder,
         factors: r.wellFactors || r.factors || null,
@@ -6780,6 +6865,7 @@
       availableMetrics: refAn.availableMetrics,
       layout: activeAn.layout, // Active plate map layout
       phases: pooledPhases,
+      vibration: summarizeVibrations(runAnalyses),
       capabilities: {
         hasDist: runAnalyses.some(x => x.analysis.capabilities.hasDist),
         hasMsd,
@@ -7200,6 +7286,17 @@
     return sanitizeExportBasename(fname) || "zantiks_analysis";
   }
 
+  function analysisForRun(analysis, run) {
+    const id = run.id || run.runId;
+    const item = analysis?.runAnalyses?.find(x => x.id === id || (run.runId && x.runId === run.runId));
+    return item ? item.analysis : analysis;
+  }
+
+  function vibrationColumns(v, row) {
+    const info = v?.byRow?.[row.index];
+    return [info?.phase || row.phase || "", info?.trainId ?? "", info?.tap ?? ""];
+  }
+
   function exportTidyLongCsv(payload, opts) {
     const includeBom = !(opts && opts.includeBom === false);
     const { analysis, targetRuns, factorNames } = resolveExportPayload(payload);
@@ -7218,6 +7315,7 @@
       "run_id", "date", "runtime_s", "rel_time_s", "time_bin", "phase", "trial", "temp_c",
       "well", "group", ...factorNames, "excluded", "qc_status", "qc_reason"
     ];
+    if (analysis?.vibration) header.push("analysis_phase", "train_id", "tap_in_train");
     if (anyDist) header.push("dist_mm");
     if (anyMsd) header.push("msd");
     if (anyZones) {
@@ -7235,10 +7333,7 @@
       const inferred = inferRunMeta(run.filename || sp.filename, sp);
       const rId = run.runId || inferred.runId;
       const rDate = run.date || inferred.date;
-      const runAnEntry = analysis && Array.isArray(analysis.runAnalyses)
-        ? analysis.runAnalyses.find(x => x.id === run.id || x.runId === rId)
-        : null;
-      const runAn = runAnEntry ? runAnEntry.analysis : (summaryRuns.length === 1 ? analysis : null);
+      const runAn = analysisForRun(analysis, run);
       const excl = normalizeExcludedSet(run.excludedWells);
       const wells = sp.wells;
       const rHasDist = sp.hasDist || sp.hasZoneDist;
@@ -7262,6 +7357,7 @@
             w, grp, ...factorNames.map(fn => fObj[fn] || ""),
             isExcl, qcSt, qcRsn
           ];
+          if (analysis?.vibration) cols.push(...vibrationColumns(runAn?.vibration, row));
           if (anyDist) {
             const d = rHasDist ? extractRowMetricValue(row, w, "dist", sp) : null;
             cols.push(d !== null ? d.toFixed(3) : "");
@@ -7429,6 +7525,101 @@
     return exportPrismGroupedCsv(payload, metricKey, { delimiter: "\t", includeBom: false });
   }
 
+  // A flank is reported only when the full, equal-width window is observed,
+  // untrimmed and free of any stimulus. Adjacent taps are never a baseline.
+  function quietFlank(sp, start, width, direction, analysis) {
+    const event = sp.rows[start], trim = analysis.trimInfo;
+    let prev = event;
+    for (let step = 1; step <= width; step++) {
+      const row = sp.rows[start + direction * step];
+      if (!row || classifyPhase(row.phase).isStim) return false;
+      if (trim.active && ((trim.trimStartSec != null && row.relTime < trim.trimStartSec - 1e-6) ||
+          (trim.trimEndSec != null && row.relTime > trim.trimEndSec + 1e-6))) return false;
+      const a = direction < 0 ? row : prev, b = direction < 0 ? prev : row;
+      if (!global.ZANTIKS_VIBRATION.adjacent(a, b, sp.binDurationSec)) return false;
+      prev = row;
+    }
+    return true;
+  }
+
+  // The on-screen comparison and CSV share exactly the same windows. Keep
+  // excluded wells in downloads for audit, but never average them into the plot.
+  function vibrationWindow(sp, analysis, event) {
+    const start = event.rawIndex, width = event.bins, end = start + width - 1;
+    const pre = quietFlank(sp, start, width, -1, analysis);
+    const post = quietFlank(sp, end, width, 1, analysis);
+    return (well, metric) => {
+      const stats = i => eventStats(sp.rows, sp, well, metric, i, width);
+      const before = pre ? stats(start - width) : null;
+      const response = stats(start);
+      const after = post ? stats(end + 1) : null;
+      const change = response && before ? response.mean - before.mean : null;
+      return [before?.mean, response?.mean, response?.peak, after?.mean, change];
+    };
+  }
+
+  function summarizeVibrationWindows(sp, analysis, metric) {
+    const records = [];
+    if (!sp || !analysis?.vibration?.events) return records;
+    const groups = new Map();
+    for (const w of analysis.wells) {
+      if (w.excluded) continue;
+      if (!groups.has(w.group)) groups.set(w.group, []);
+      groups.get(w.group).push(w.well);
+    }
+    for (const event of analysis.vibration.events) {
+      const windowFor = vibrationWindow(sp, analysis, event);
+      for (const [group, wells] of groups) {
+        const data = wells.map(w => windowFor(w, metric));
+        const summary = data[0].map((_, i) => computeStats(data.map(values => values[i])));
+        records.push({ event, group, n: summary[1].n, means: summary.map(s => s.mean) });
+      }
+    }
+    return records;
+  }
+
+  function exportVibrationCsv(payload, opts) {
+    const { analysis, targetRuns } = resolveExportPayload(payload);
+    if (!analysis?.vibration) return "";
+    const header = [
+      "run_id", "date", "well", "group", "excluded", "qc_reason", "mode", "metric",
+      "trial", "train_id", "tap_in_train", "event", "analysis_phase",
+      "raw_phase_start", "raw_phase_end", "onset_s", "bin_first", "bin_last", "bins", "bin_s"
+    ];
+    for (const metric of ["dist_mm_bin", "msd"]) {
+      for (const stat of ["pre_mean", "mean", "peak", "post_mean", "mean_minus_pre"]) {
+        header.push(stat + "_" + metric);
+      }
+    }
+    const lines = [header.join(",")];
+    for (const run of targetRuns) {
+      const sp = run.summaryParsed || run.parsed;
+      const a = analysisForRun(analysis, run);
+      const v = a?.vibration;
+      if (!sp || !v?.events) continue;
+      v.events.forEach((event, idx) => {
+        const start = event.rawIndex, width = event.bins, end = start + width - 1;
+        const first = sp.rows[start], last = sp.rows[end];
+        const windowFor = vibrationWindow(sp, a, event);
+        for (const w of a.wells) {
+          const cols = [
+            a.runId, a.date, w.well, w.group, w.excluded ? "TRUE" : "FALSE", w.qcReason,
+            v.mode, v.mode === "taps" ? "single_bin" : v.metric,
+            event.trial ?? "", event.trainId ?? "", event.tap ?? "", idx + 1, event.phase,
+            first.phase, last.phase, first.relTime, first.timeBin, last.timeBin, width, sp.binDurationSec
+          ];
+          for (const metric of ["dist", "msd"]) {
+            for (const n of windowFor(w.well, metric)) {
+              cols.push(Number.isFinite(n) ? roundNum(n, 6) : "");
+            }
+          }
+          lines.push(cols.map(x => csvEscape(x, ",")).join(","));
+        }
+      });
+    }
+    return (opts?.includeBom === false ? "" : UTF8_BOM) + lines.join("\n") + "\n";
+  }
+
   function exportCleaningLogTxt(payload) {
     const { p, analysis, scope, targetRuns, factorNames } = resolveExportPayload(payload);
     const isoNow = (p && p.timestampIso) || new Date().toISOString();
@@ -7476,8 +7667,15 @@
         const rId = r.runId || meta.runId;
         const rDate = r.date || meta.date;
         const ctx = r.context || null;
+        const vib = analysisForRun(analysis, r)?.vibration;
         lines.push(`  Run ${i + 1}: ${rId}  |  Date: ${rDate}`);
         lines.push(`    Summary CSV  : ${r.filename || (sp && sp.filename) || "(none)"}${sp ? ` (${sp.rowCount} rows, ${sp.wells.length} wells, bin=${sp.binDurationSec}s, duration=${formatDuration(sp.durationSec)})` : ""}`);
+        if (vib) {
+          lines.push("    Vibration    : " + vib.mode + " (" + vib.source + "), " +
+            vib.trainCount + " detected trains, " + vib.tapCount + " taps, " + vib.eventCount + " analyzed events");
+          lines.push("    Event score  : " + (vib.mode === "trains" ? vib.metric + " of all bins per train" : "individual tap bin") +
+            ", partial trains omitted: " + vib.partialCount + ". Original PHASE and TRIAL retained in Tidy Long.");
+        }
         if (r.zchangeParsed || r.zchange) {
           const zc = r.zchangeParsed || r.zchange;
           lines.push(`    _ZCHANGE CSV : ${zc.filename || "loaded"} (${zc.rowCount} events, Z1..Z${zc.maxZone})`);
@@ -8143,6 +8341,8 @@
     // Upgraded v2 exporters (UTF-8 BOM default, multi-run, factors, qc_reason, cleaning_log.txt, scipy Python)
     computeExportBasename,
     exportTidyLongCsv,
+    summarizeVibrationWindows,
+    exportVibrationCsv,
     exportWellSummaryCsv,
     exportPrismGroupedCsv,
     exportPrismGroupedTsv,

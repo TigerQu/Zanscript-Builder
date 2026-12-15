@@ -95,6 +95,16 @@ function buildExperimentPayload() {
     }),
     showUnderTracks: Boolean(state.showUnderTracks)
   };
+  // Store an explicit Analyzer default when consecutive taps make the choice relevant.
+  if (state.stimId === "multi_phase") {
+    if (state.vibrationMode === "taps") {
+      experiment.vibrationMode = "taps";
+    } else if (state.timelineClips.some(c => c.track === "VIB")) {
+      const { mpTimelineSec, timeBinSec } = state.stimParams;
+      const comp = compileMultiTrackSlices(state.timelineClips, mpTimelineSec, timeBinSec, inputs.thermostatTemp);
+      if (window.ZANTIKS_VIBRATION.fromSlices(comp.slices).trainCount > 0) experiment.vibrationMode = "trains";
+    }
+  }
   if (state.z3RgbMap && state.z3RgbMap !== "DOCS") {
     experiment.z3RgbMap = state.z3RgbMap;
   }
@@ -264,6 +274,7 @@ function applyExperimentData(payload, opts) {
   }
   if (STIMULI.some(s => s.id === exp.stimId)) state.stimId = exp.stimId;
   else if (exp.stimId) notes.push(`unknown protocol "${exp.stimId}"`);
+  if (exp.vibrationMode === "taps") state.vibrationMode = "taps";
 
   if (exp.stimParams && typeof exp.stimParams === "object") {
     for (const key of Object.keys(state.stimParams)) {

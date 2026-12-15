@@ -94,6 +94,8 @@
     tsBinGroupSize: 1,
     tsTraceView: "full",              // "full" | "peri" | "habituation"
     tsPeriType: "ALL",
+    vibrationMode: "auto",            // Builder context, then CSV detection
+    vibrationMetric: "mean",          // within-train "mean" | "peak"
     tsShowSem: true,
     tsShowPhases: true,
     tsShowStim: true,
@@ -821,6 +823,8 @@
     ui.hasViewedStats = false;
     ui.lastStatsSnapshot = null;
     ui.controlGroupName = demo.defaultControlGroup || "";
+    ui.vibrationMode = "auto";
+    ui.vibrationMetric = "mean";
 
     if (demo.isMultiRun && Array.isArray(demo.runs) && demo.runs.length > 0) {
       ui.runs = [];
@@ -936,6 +940,8 @@
     ui.analysis = null;
     ui.activeChartTab = "timeseries";
     ui.compView = "";
+    ui.vibrationMode = "auto";
+    ui.vibrationMetric = "mean";
     ui.brushTool = "group";
     ui.activeFactorLayer = PRIMARY_LAYER;
     ui.activeBrushGroup = UNASSIGNED;
@@ -1175,6 +1181,8 @@
       if (shouldReplace) {
         ui.runs = [];
         ui.activeDemoId = "";
+        ui.vibrationMode = "auto";
+        ui.vibrationMetric = "mean";
         ui.trimWindow = { trimStartSec: 0, trimEndSec: null };
         ui.windowAuc = { startSec: null, endSec: null };
         ui.normalizeToControl = false;
@@ -1421,6 +1429,8 @@
       unitOfAnalysis: ui.runs.length > 1 && ui.scope === "pooled" ? ui.unitOfAnalysis : "wells",
       primaryTestFamily: ui.primaryTestFamily,
       statsSnapshot: computeCurrentStatsSnapshot(),
+      vibrationMode: ui.vibrationMode,
+      vibrationMetric: ui.vibrationMetric,
       activeRunId: ui.activeRunId,
       runs: ui.runs,
       parsed: ui.summaryParsed,
@@ -1467,6 +1477,8 @@
       windowAuc: getRawWindowAucOption(),
       tsMetric: ui.tsMetric,
       tsBinGroupSize: ui.tsBinGroupSize,
+      vibrationMode: ui.vibrationMode,
+      vibrationMetric: ui.vibrationMetric,
       xyFreezeSpeedMmS: ui.xyFreezeSpeedMmS,
       groupOrder: collectUnionGroupOrder()
     });
@@ -1557,6 +1569,7 @@
     }
 
     renderStep1Data();
+    renderVibrationControls();
     renderDatasetSummarySidebar();
     updateWizardNavControls();
 
@@ -1579,6 +1592,76 @@
   // ---------------------------------------------------------------------------
   // 6. Step 1: Data, Multi-Run List & Right Sidebar Dataset Summary
   // ---------------------------------------------------------------------------
+  // The two panels share analysis settings. The input rows, well maps and QC stay intact.
+  function bindVibrationControls() {
+    document.getElementById("vibrationWindows").addEventListener("toggle", renderVibrationWindows);
+    const template = document.getElementById("vibrationControls");
+    for (const page of ["data", "plot"]) {
+      const panel = document.getElementById(`${page}VibrationPanel`);
+      panel.appendChild(template.content.cloneNode(true));
+      const mode = panel.querySelector("[data-vibration-mode]");
+      const metric = panel.querySelector("[data-vibration-metric]");
+      mode.id = `${page}VibrationModeSel`;
+      metric.id = `${page}VibrationMetricSel`;
+      mode.addEventListener("change", () => {
+        ui.vibrationMode = mode.value;
+        recomputeAndRender();
+      });
+      metric.addEventListener("change", () => {
+        ui.vibrationMetric = metric.value;
+        recomputeAndRender();
+      });
+    }
+  }
+
+  function renderVibrationControls() {
+    const a = ui.analysis;
+    const v = a && a.vibration;
+    const exportBtn = document.getElementById("exportVibrationBtn");
+    exportBtn.hidden = !v;
+    exportBtn.disabled = !v?.eventCount;
+    for (const panel of document.querySelectorAll(".az-vibration-panel")) {
+      panel.hidden = !v;
+      if (!v) continue;
+      const mode = panel.querySelector("[data-vibration-mode]");
+      const metric = panel.querySelector("[data-vibration-metric]");
+      const resolved = v.mode === "trains" ? "Trains" : v.mode === "taps" ? "Individual taps" : "By run";
+      mode.options[0].textContent = ui.vibrationMode === "auto" ? `Auto · ${resolved}` : "Auto";
+      mode.value = ui.vibrationMode;
+      metric.value = ui.vibrationMetric;
+      metric.closest("label").hidden = v.mode === "taps";
+
+      const scope = a.scope === "pooled" ? ` across ${a.runCount} runs` : "";
+      panel.querySelector(".az-vibration-counts").textContent =
+        `${v.trainCount} vibration train${v.trainCount === 1 ? "" : "s"} · ${v.tapCount} taps${scope}`;
+      const notes = [];
+      if (v.minTaps >= 2) {
+        const range = v.minTaps === v.maxTaps ? v.minTaps : `${v.minTaps}–${v.maxTaps}`;
+        notes.push(`${range} taps per train.`);
+      }
+      if (v.source === "builder") notes.push("Auto uses the Builder setting.");
+      if (v.source === "csv") notes.push("Auto groups consecutive vibration bins from the CSV.");
+      if (v.source === "mixed") notes.push("Auto checks each run’s Builder settings and CSV.");
+      if (v.mode === "taps") notes.push("Each tap counts as one event. Time windows for adjacent taps can overlap.");
+      else if (v.mode === "mixed") notes.push("Some runs use trains and others use individual taps. Choose one mode for a consistent comparison.");
+      else {
+        const unit = v.metric === "peak" ? "peak bin" : "mean across bins";
+        notes.push(`Startle and habituation use each train’s ${unit}.`);
+      }
+      if (a.trimInfo?.active || v.partialCount) {
+        notes.push(`${v.eventCount} event${v.eventCount === 1 ? "" : "s"} in the selected window.`);
+      }
+      if (panel.id === "dataVibrationPanel" && a.periStimulus) notes.push("See Plots → Time Series → Trace view.");
+      if (panel.id === "plotVibrationPanel" && a.periStimulus?.vibrationMode) {
+        notes.push("Peri-Stimulus and Trial Habituation align to vibration only.");
+      }
+      panel.querySelector(".az-vibration-info").textContent = notes.join(" ");
+      panel.querySelector(".az-inline-warn").textContent = v.partialCount
+        ? `Trimming cut ${v.partialCount} train${v.partialCount === 1 ? "" : "s"}. Alignment and habituation exclude incomplete trains.`
+        : "";
+    }
+  }
+
   function renderStep1Data() {
     document.querySelectorAll("#step1DemoCards [data-demo]").forEach(btn => {
       btn.classList.toggle("active", Boolean(ui.activeDemoId) && btn.getAttribute("data-demo") === ui.activeDemoId);
@@ -3103,6 +3186,20 @@
     }
   }
 
+  function vibrationTraceLabels(ps) {
+    if (!ps || !ps.vibrationMode || !ps.vibrationTapCount) return null;
+    const n = ps.trialCount;
+    const taps = ps.vibrationTapCount;
+    const trains = ps.vibrationMode === "trains";
+    const single = trains && getActiveRunAnalysis()?.vibration?.events?.some(e => e.bins === 1);
+    const noun = single ? "event" : trains ? "train" : "tap";
+    const plural = n === 1 ? "" : "s";
+    const count = trains ? `${n} ${noun}${plural} · ${taps} tap${taps === 1 ? "" : "s"}` : `${n} individual tap${plural}`;
+    const metric = ps.vibrationMetric === "peak" ? "Peak bin" : "Mean";
+    const response = trains ? `${metric} per ${noun}` : "Response per tap";
+    return { trains, noun, title: noun[0].toUpperCase() + noun.slice(1), count, response };
+  }
+
   function renderChartToolbars() {
     const a = ui.analysis;
     if (!a) return;
@@ -3122,6 +3219,20 @@
 
     // Peri-stimulus / Habituation trace view selector
     const ps = a.periStimulus;
+    const vib = vibrationTraceLabels(ps);
+    const aligned = ps && ui.tsTraceView !== "full";
+    const refNote = document.getElementById("traceReferenceNote");
+    refNote.hidden = !(aligned && a.scope === "pooled");
+    if (!refNote.hidden) {
+      const ref = a.runAnalyses.find(entry => entry.analysis.periStimulus === ps);
+      const run = ref ? ` (${ref.runId})` : "";
+      refNote.textContent = `This trace uses wells from the reference run${run} only. Pooling applies to the full trace.`;
+    }
+    // Aligned traces use the original bins and their own fixed distance or activity metric.
+    for (const id of ["tsMetricSel", "tsSmoothSel", "tsShowPhases", "tsShowStim"]) {
+      const control = document.getElementById(id);
+      control.parentElement.style.display = aligned ? "none" : "";
+    }
     const tvWrap = document.getElementById("tsTraceViewWrap");
     const tvSel = document.getElementById("tsTraceViewSel");
     const ptWrap = document.getElementById("tsPeriTypeWrap");
@@ -3131,9 +3242,12 @@
       if (ps) {
         const opts = [
           `<option value="full">Full Trace</option>`,
-          `<option value="peri">Peri-Stimulus (t = 0)</option>`
+          `<option value="peri">Peri-Stimulus (${vib ? esc(vib.count) : "t = 0"})</option>`
         ];
-        if (ps.hasHabituation) opts.push(`<option value="habituation">Trial Habituation (T1..T${ps.trialCount})</option>`);
+        if (ps.hasHabituation) {
+          const detail = vib ? vib.response : `T1..T${ps.trialCount}`;
+          opts.push(`<option value="habituation">Trial Habituation (${esc(detail)})</option>`);
+        }
         tvSel.innerHTML = opts.join("");
         tvSel.value = ui.tsTraceView;
       }
@@ -3218,7 +3332,7 @@
     renderSpatialTab();
   }
 
-  function renderGroupLegend(containerId, groupsList) {
+  function renderGroupLegend(containerId, groupsList, analysis = ui.analysis) {
     const el = document.getElementById(containerId);
     if (!el) return;
     if (!groupsList || !groupsList.length) { el.innerHTML = ""; return; }
@@ -3230,7 +3344,7 @@
         `<button type="button" class="az-legend-item${muted ? " is-muted" : ""}" data-legend-group="${esc(name)}" title="Click to toggle visibility">` +
           `<span class="az-legend-swatch" style="background:${col};"></span>` +
           `<span>${esc(name)}</span>` +
-          `<span class="az-legend-n">(n=${esc(fmtNUnit(g.n, ui.analysis))})</span>` +
+          `<span class="az-legend-n">(n=${esc(fmtNUnit(g.n, analysis))})</span>` +
         `</button>`
       );
     }).join("");
@@ -3245,6 +3359,32 @@
     });
   }
 
+  function renderVibrationWindows() {
+    const el = document.getElementById("vibrationWindows");
+    const a = getActiveRunAnalysis();
+    const v = a?.vibration;
+    el.hidden = !v?.eventCount || !ui.summaryParsed;
+    if (el.hidden || !el.open) return;
+    const metric = ui.tsTraceView === "full" && ui.tsMetric === "msd" && a.capabilities.hasMsd
+      ? "msd" : (a.capabilities.hasDist ? "dist" : "msd");
+    const unit = metric === "msd" ? "MSD" : "mm/bin";
+    const scope = ui.analysis.scope === "pooled" ? "Active run (" + a.runId + ") only. " : "";
+    setText("vibrationWindowsNote", scope + "Included wells · " + unit +
+      ". Before and after use windows as long as each event. Blank values indicate incomplete windows or adjacent stimuli. Peak averages the per-well maxima.");
+    const records = getCore().summarizeVibrationWindows(ui.summaryParsed, a, metric);
+    const selected = v.metric === "peak" ? 2 : 1;
+    const body = records.filter(r => !ui.hiddenGroups.has(r.group)).map(r => {
+      const e = r.event;
+      const name = e.trainId ? "T" + e.trainId + (e.tap ? " · tap " + e.tap : " · " + e.bins + " taps") : e.phase;
+      const cells = r.means.map((x, i) => '<td class="' + (i === selected ? "selected-metric" : "") +
+        '">' + (i === 4 && x > 0 ? "+" : "") + fmtNum(x, 3) + "</td>").join("");
+      return "<tr><td>" + esc(name) + "</td><td>" + fmtNum(e.relTime, 2) + " s</td><td>" +
+        esc(r.group) + "</td><td>" + r.n + "</td>" + cells + "</tr>";
+    });
+    document.getElementById("vibrationWindowsBody").innerHTML =
+      body.join("") || '<tr><td colspan="9">No included wells in the visible groups.</td></tr>';
+  }
+
   // Tab 1: Time Series (Full Trace + Window AUC Band, OR Peri-Stimulus t=0, OR Trial Habituation)
   function renderTimeSeriesChart() {
     const svg = document.getElementById("tsChartSvg");
@@ -3252,6 +3392,8 @@
     const tt = document.getElementById("tsTooltip");
     const a = ui.analysis;
     if (!svg || !a || !a.timeSeries) return;
+    hideTooltip(tt);
+    renderVibrationWindows();
 
     if (ui.tsTraceView === "peri" && a.periStimulus) {
       renderPeriStimulusChart(svg, stage, tt, a.periStimulus);
@@ -3477,12 +3619,47 @@
     }
   }
 
+  // Shared hover layer. Exported SVGs retain the axes and band but omit the cursor.
+  function bindTraceHover(svg, stage, tt, m, pw, ph, xs, series, titleAt, unit) {
+    svg.insertAdjacentHTML("beforeend",
+      `<g class="az-hover-ephemeral"><line y1="${m.top}" y2="${m.top + ph}" stroke="#59636e" stroke-dasharray="3,2" visibility="hidden"/>` +
+      `<rect x="${m.left}" y="${m.top}" width="${pw}" height="${ph}" fill="transparent" style="cursor:crosshair"/></g>`);
+    const line = svg.lastElementChild.firstElementChild;
+    const hit = svg.lastElementChild.lastElementChild;
+    hit.addEventListener("mousemove", e => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+      const x = (e.clientX - rect.left) * svg.viewBox.baseVal.width / rect.width;
+      let i = 0;
+      for (let j = 1; j < xs.length; j++) {
+        if (Math.abs(xs[j] - x) < Math.abs(xs[i] - x)) i = j;
+      }
+      line.setAttribute("x1", xs[i]);
+      line.setAttribute("x2", xs[i]);
+      line.setAttribute("visibility", "visible");
+      let html = `<div class="az-tt-title">${esc(titleAt(i))}</div>`;
+      for (const s of series) {
+        const pt = s.values[i];
+        if (!pt || !Number.isFinite(pt.mean)) continue;
+        const sem = ui.tsShowSem && pt.n > 1 && Number.isFinite(pt.sem) ? ` ± ${fmtNum(pt.sem, 2)}` : "";
+        html += `<div class="az-tt-row"><span><span class="az-tt-swatch" style="background:${esc(getGroupColor(s.group))}"></span>${esc(s.group)}</span>` +
+          `<span class="az-tt-val">${fmtNum(pt.mean, 2)}${sem} ${esc(unit)}</span></div>`;
+      }
+      positionTooltip(tt, stage, e.clientX, e.clientY, html);
+    });
+    hit.addEventListener("mouseleave", () => {
+      line.setAttribute("visibility", "hidden");
+      hideTooltip(tt);
+    });
+  }
+
   function renderPeriStimulusChart(svg, stage, tt, ps) {
     const bucket = (ps.byType && ps.byType[ui.tsPeriType]) || (ps.byType && ps.byType[ps.defaultType]) || ps;
     const allSeries = bucket.series || [];
-    renderGroupLegend("tsLegend", allSeries);
+    renderGroupLegend("tsLegend", allSeries, null);
     const visSeries = allSeries.filter(s => !ui.hiddenGroups.has(s.group) && s.n > 0);
     const offsets = bucket.offsetsSec || ps.offsetsSec || [];
+    const vib = vibrationTraceLabels(ps);
 
     const W = 880, H = 320;
     const m = { left: 62, right: 22, top: 28, bottom: 42 };
@@ -3517,15 +3694,31 @@
       out += `<text x="${m.left - 8}" y="${(yy + 3.5).toFixed(1)}" font-size="10.5" fill="#59636e" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${esc(fmtTick(tv, yTicksObj.step))}</text>`;
     }
 
+    // Each sample labels the start of a bin. A common train end is only meaningful
+    // when every event in the aligned trace is an equal-length vibration train.
+    if (vib && vib.trains && ps.trainBins > 1) {
+      const duration = ps.trainBins * ps.binSec;
+      const xEnd = sx(Math.min(duration, xMax));
+      const span = xEnd - sx(0);
+      out += `<rect class="az-vibration-band" x="${sx(0).toFixed(1)}" y="${m.top}" width="${span.toFixed(1)}" height="${ph}" fill="#f59e0b" fill-opacity="0.13"/>`;
+      if (span > 150) {
+        out += `<text x="${(sx(0) + span / 2).toFixed(1)}" y="${m.top - 8}" text-anchor="middle" font-size="10" fill="#9a6700">${ps.trainBins} taps · ${Number(duration.toFixed(3))} s</text>`;
+      }
+    }
     // t = 0 stimulus onset vertical line
     if (0 >= xMin && 0 <= xMax) {
       const zx = sx(0);
       out += `<line x1="${zx.toFixed(1)}" y1="${m.top}" x2="${zx.toFixed(1)}" y2="${m.top + ph}" stroke="#d97706" stroke-width="1.6" stroke-dasharray="4,3"/>`;
       out += `<rect x="${(zx - 40).toFixed(1)}" y="${(m.top - 18).toFixed(1)}" width="80" height="14" rx="3" fill="#fff8c5" stroke="#d4a72c" stroke-width="0.6"/>`;
-      out += `<text x="${zx.toFixed(1)}" y="${(m.top - 8).toFixed(1)}" font-size="9.5" font-weight="700" fill="#9a6700" text-anchor="middle">Stimulus t = 0s</text>`;
+      const marker = vib ? vib.title : "Stimulus";
+      out += `<text x="${zx.toFixed(1)}" y="${(m.top - 8).toFixed(1)}" font-size="9.5" font-weight="700" fill="#9a6700" text-anchor="middle">${marker} t = 0s</text>`;
     }
 
-    for (const xt of offsets) {
+    const tickStep = Math.max(1, Math.ceil(offsets.length / 18));
+    const zeroIndex = offsets.indexOf(0);
+    for (let i = 0; i < offsets.length; i++) {
+      if ((i - zeroIndex) % tickStep !== 0) continue;
+      const xt = offsets[i];
       const xx = sx(xt);
       out += `<line x1="${xx.toFixed(1)}" y1="${m.top + ph}" x2="${xx.toFixed(1)}" y2="${m.top + ph + 4}" stroke="#94a3b8" stroke-width="1"/>`;
       out += `<text x="${xx.toFixed(1)}" y="${m.top + ph + 17}" font-size="10.5" fill="#59636e" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${xt > 0 ? "+" : ""}${xt}s</text>`;
@@ -3534,7 +3727,10 @@
     out += `<line x1="${m.left}" y1="${m.top}" x2="${m.left}" y2="${m.top + ph}" stroke="#94a3b8" stroke-width="1"/>`;
     out += `<line x1="${m.left}" y1="${m.top + ph}" x2="${m.left + pw}" y2="${m.top + ph}" stroke="#94a3b8" stroke-width="1"/>`;
     out += `<text transform="rotate(-90)" x="${-(m.top + ph / 2)}" y="16" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle">${esc(ps.metric === "msd" ? "Activity (MSD)" : "Distance (mm/bin)")}</text>`;
-    out += `<text x="${m.left + pw / 2}" y="${H - 8}" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle">Time Relative to Stimulus Onset (${bucket.trialCount || ps.trialCount} aligned trials)</text>`;
+    const axis = (vib ? `Time from ${vib.noun} onset (s) · ${vib.count}`
+      : `Time Relative to Stimulus Onset (${bucket.trialCount || ps.trialCount} aligned trials)`)
+      + (ui.analysis.scope === "pooled" ? " · Reference run only" : "");
+    out += `<text x="${m.left + pw / 2}" y="${H - 8}" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle">${esc(axis)}</text>`;
 
     for (const s of visSeries) {
       const col = getGroupColor(s.group);
@@ -3575,17 +3771,21 @@
     }
 
     svg.innerHTML = out;
-    hideTooltip(tt);
+    bindTraceHover(svg, stage, tt, m, pw, ph, offsets.map(sx), visSeries, i => {
+      const t = offsets[i];
+      return `${t > 0 ? "+" : ""}${t} s · ${vib ? vib.count : bucket.label || "Stimulus"}`;
+    }, ps.metric === "msd" ? "px" : "mm/bin");
   }
 
   function renderTrialHabituationChart(svg, stage, tt, ps) {
+    const vib = vibrationTraceLabels(ps);
     const hByG = ps.habituationByGroup || {};
     const groupNames = Object.keys(hByG);
     const legendList = groupNames.map(g => ({
       group: g,
       n: (hByG[g].trialSeries && hByG[g].trialSeries[0]) ? hByG[g].trialSeries[0].n : 0
     }));
-    renderGroupLegend("tsLegend", legendList);
+    renderGroupLegend("tsLegend", legendList, null);
     const visGroups = groupNames.filter(g => !ui.hiddenGroups.has(g));
     const trialLabels = ps.trialLabels || [];
 
@@ -3621,7 +3821,9 @@
       out += `<text x="${m.left - 8}" y="${(yy + 3.5).toFixed(1)}" font-size="10.5" fill="#59636e" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${esc(fmtTick(tv, yTicksObj.step))}</text>`;
     }
 
+    const stride = Math.max(1, Math.ceil(trialLabels.length / 20));
     trialLabels.forEach((lbl, idx) => {
+      if (idx !== trialLabels.length - 1 && (idx % stride || trialLabels.length - 1 - idx < stride)) return;
       const xx = sx(idx);
       out += `<line x1="${xx.toFixed(1)}" y1="${m.top + ph}" x2="${xx.toFixed(1)}" y2="${m.top + ph + 4}" stroke="#94a3b8" stroke-width="1"/>`;
       out += `<text x="${xx.toFixed(1)}" y="${m.top + ph + 18}" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${esc(lbl)}</text>`;
@@ -3629,8 +3831,12 @@
 
     out += `<line x1="${m.left}" y1="${m.top}" x2="${m.left}" y2="${m.top + ph}" stroke="#94a3b8" stroke-width="1"/>`;
     out += `<line x1="${m.left}" y1="${m.top + ph}" x2="${m.left + pw}" y2="${m.top + ph}" stroke="#94a3b8" stroke-width="1"/>`;
-    out += `<text transform="rotate(-90)" x="${-(m.top + ph / 2)}" y="16" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle">Peak Response (${esc(ps.unit || "mm")})</text>`;
-    out += `<text x="${m.left + pw / 2}" y="${H - 8}" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle">Repeated Stimulus Trials (Trial Habituation Curve)</text>`;
+    const unit = vib && ps.metric === "dist" ? "mm/bin" : (ps.unit || "mm");
+    const response = vib ? vib.response : "Peak Response";
+    const axis = (vib ? `${vib.title} number · ${vib.count}` : "Repeated Stimulus Trials (Trial Habituation Curve)")
+      + (ui.analysis.scope === "pooled" ? " · Reference run only" : "");
+    out += `<text transform="rotate(-90)" x="${-(m.top + ph / 2)}" y="16" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle">${esc(response)} (${esc(unit)})</text>`;
+    out += `<text x="${m.left + pw / 2}" y="${H - 8}" font-size="11" font-weight="600" fill="#59636e" text-anchor="middle">${esc(axis)}</text>`;
 
     for (const g of visGroups) {
       const col = getGroupColor(g);
@@ -3653,7 +3859,9 @@
     }
 
     svg.innerHTML = out;
-    hideTooltip(tt);
+    const series = visGroups.map(group => ({ group, values: hByG[group].trialSeries || [] }));
+    bindTraceHover(svg, stage, tt, m, pw, ph, trialLabels.map((_, i) => sx(i)), series,
+      i => `${trialLabels[i]} · ${response}`, unit);
   }
 
   // Tab 2: Phase & Group Comparison + Quick Screening Statistics
@@ -5124,6 +5332,7 @@
   // 13. Event Binding & Initialization
   // ---------------------------------------------------------------------------
   function bindEvents() {
+    bindVibrationControls();
     document.querySelectorAll("[data-goto]").forEach(el => {
       el.addEventListener("click", () => goToPage(el.getAttribute("data-goto")));
     });
@@ -5586,6 +5795,15 @@
         : core.buildWellSummaryCsv(ui.analysis);
       downloadTextFile(csv, `${getExportBasename()}_well_summary.csv`, "text/csv;charset=utf-8");
       toast("Downloaded Well Summary CSV (UTF-8 BOM)");
+    });
+
+    bindExport("exportVibrationBtn", () => {
+      const core = getCore();
+      if (!ui.analysis || !ui.analysis.vibration || !core) return;
+      const csv = core.exportVibrationCsv(buildExportPayload());
+      if (!csv) { toast("No vibration events in the selected window"); return; }
+      downloadTextFile(csv, `${getExportBasename()}_vibration_events.csv`, "text/csv;charset=utf-8");
+      toast("Downloaded Vibration Events CSV");
     });
 
     bindExport("exportPrismBtn", triggerPrismExport);
